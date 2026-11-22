@@ -4,8 +4,8 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A text tab opened from a Side Directory stays when the Notebook changes
-- [ ] A text tab opened from the Served Directory stays with the Notebook it was opened in
-- [ ] Opening the same real path twice is one tab
+- [x] A text tab opened from a Side Directory stays when the Notebook changes
+- [x] A text tab opened from the Served Directory stays with the Notebook it was opened in
+- [x] Opening the same real path twice is one tab
