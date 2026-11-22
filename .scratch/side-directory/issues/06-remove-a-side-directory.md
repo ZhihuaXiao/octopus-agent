@@ -4,9 +4,9 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Removing a Side Directory takes it off the sidebar
-- [ ] Its files stay on disk
-- [ ] The path is forgotten, so the Side Directory does not come back on its own while the folder exists
-- [ ] Open tabs for its files stay unmarked
+- [x] Removing a Side Directory takes it off the sidebar
+- [x] Its files stay on disk
+- [x] The path is forgotten, so the Side Directory does not come back on its own while the folder exists
+- [x] Open tabs for its files stay unmarked

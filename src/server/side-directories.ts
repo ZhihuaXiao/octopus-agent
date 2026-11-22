@@ -7,14 +7,16 @@
  * Directory's `.octo` beside its journals, so a server that starts again, and
  * a second browser, see the same directories. A text file is read and written
  * when its path resolves inside the Served Directory or inside one of these,
- * and refused when it resolves in neither.
+ * and refused when it resolves in neither. Renaming a file, uploading one,
+ * and downloading one follow that same boundary.
  *
  * The Served Directory, anything inside it, a missing path, and a file are
  * refused. A parent of the Served Directory is allowed, however wide. A path
  * that reaches a file only by walking into that Served Directory, including
  * through a symbolic link, is refused.
  * Naming a directory already in the set, including by another path to the
- * same real directory, leaves the set unchanged.
+ * same real directory, leaves the set unchanged. Removing one forgets that
+ * path and leaves its files on disk.
  */
 
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -22,6 +24,13 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { within } from "../util/paths.js";
 import { OWNER_FILE, mkdirOwner, protectOwner } from "../util/owner.js";
+import {
+  type RenamedFile,
+  type Workspace,
+  type WorkspaceRead,
+  type WorkspaceStored,
+  createWorkspace,
+} from "../workspace/workspace.js";
 import { type ReadText, type WrittenText, readTextFile, writeTextFile } from "./text-files.js";
 
 /** Where the set is written: beside the journals, not inside one of them. */
@@ -31,14 +40,34 @@ const SET_FILE = join(".octo", "side-directories.json");
 export interface SideDirectorySet {
   list(): readonly string[];
   add(named: string): Promise<AddedSideDirectory>;
+  /** Forgets `named`. The directory's files stay on disk. */
+  remove(named: string): Promise<RemovedSideDirectory>;
   readText(name: string): Promise<ReadText>;
   writeText(name: string, text: string): Promise<WrittenText>;
+  renameFile(from: string, to: string): Promise<SideRenamed>;
+  storeFile(name: string, bytes: Buffer): Promise<SideStored>;
+  readFile(name: string): Promise<SideRead>;
 }
+
+/** A rename inside a Side Directory, or a path that is not in one. */
+export type SideRenamed = RenamedFile | { readonly kind: "outside" };
+
+/** An upload inside a Side Directory, or a path that is not in one. */
+export type SideStored = WorkspaceStored | { readonly kind: "outside" };
+
+/** A download inside a Side Directory, or a path that is not in one. */
+export type SideRead = WorkspaceRead | { readonly kind: "outside" };
 
 /** How naming a Side Directory went. */
 export type AddedSideDirectory =
   | { readonly kind: "added"; readonly directory: string }
   | { readonly kind: "unchanged"; readonly directory: string }
+  | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
+
+/** How removing a Side Directory went. The files are never removed. */
+export type RemovedSideDirectory =
+  | { readonly kind: "removed" }
+  | { readonly kind: "absent" }
   | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
 
 const setFile = (servedDirectory: string) => join(servedDirectory, SET_FILE);
@@ -134,6 +163,14 @@ async function locateDirectory(
   return { kind: "directory", directory };
 }
 
+/**
+ * File operations for one Side Directory. A notebook file is a file, and a
+ * name the Served Directory would hide is still reachable.
+ */
+function sideWorkspace(root: string): Workspace {
+  return createWorkspace({ directory: root, renameNotebookFiles: true, includeHidden: true });
+}
+
 /** The set stored for `servedDirectory`, or an empty one when none has been named. */
 export async function openSideDirectorySet(servedDirectory: string): Promise<SideDirectorySet> {
   const directories = await readSet(servedDirectory);
@@ -149,6 +186,15 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       directories.push(located.directory);
       await writeSet(servedDirectory, directories);
       return { kind: "added", directory: located.directory };
+    },
+    async remove(named: string): Promise<RemovedSideDirectory> {
+      const located = await locateDirectory(servedDirectory, named);
+      if (located.kind === "refused") return located;
+      const index = directories.indexOf(located.directory);
+      if (index < 0) return { kind: "absent" };
+      directories.splice(index, 1);
+      await writeSet(servedDirectory, directories);
+      return { kind: "removed" };
     },
     async readText(name: string): Promise<ReadText> {
       const servedRead = await readTextFile(servedDirectory, name);
@@ -171,6 +217,37 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const written = await writeTextFile(side.root, side.relativePath, text);
       if (written.kind === "saved") return { kind: "saved", path: side.absolute };
       return written;
+    },
+    async renameFile(from: string, to: string): Promise<SideRenamed> {
+      const source = sideFile(directories, from);
+      if (source === undefined) return { kind: "outside" };
+      const target = sideFile(directories, to);
+      if (target === undefined || target.root !== source.root) {
+        return {
+          kind: "invalid",
+          problem: `The new name must be a file under ${source.root}.`,
+        };
+      }
+      const renamed = await sideWorkspace(source.root).renameFile(
+        source.relativePath,
+        target.relativePath,
+      );
+      if (renamed.kind !== "renamed") return renamed;
+      return { kind: "renamed", path: join(source.root, renamed.path) };
+    },
+    async storeFile(name: string, bytes: Buffer): Promise<SideStored> {
+      const side = sideFile(directories, name);
+      if (side === undefined) return { kind: "outside" };
+      const stored = await sideWorkspace(side.root).storeFile(side.relativePath, bytes);
+      if (stored.kind !== "saved" && stored.kind !== "exists") return stored;
+      return { ...stored, path: join(side.root, stored.path) };
+    },
+    async readFile(name: string): Promise<SideRead> {
+      const side = sideFile(directories, name);
+      if (side === undefined) return { kind: "outside" };
+      const read = await sideWorkspace(side.root).readFile(side.relativePath);
+      if (read.kind !== "file") return read;
+      return { ...read, path: join(side.root, read.path) };
     },
   };
 }
