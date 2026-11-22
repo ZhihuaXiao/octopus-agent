@@ -3468,7 +3468,7 @@ describe("a Side Directory", () => {
     expect(await readFile(picture, "utf8")).toBe("xyz");
   });
 
-  it("refuses the Served Directory, anything inside it, a missing path, a file, a second path to the same directory, and a parent of the Served Directory", async () => {
+  it("refuses the Served Directory, anything inside it, a missing path, a file, and a second path to the same directory", async () => {
     const server = await serve({ "notes/plain.txt": "n\n" });
     const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
     await writeFile(join(side, "note.txt"), "beside\n", "utf8");
@@ -3477,7 +3477,6 @@ describe("a Side Directory", () => {
     await symlink(side, link);
     expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
 
-    const parent = dirname(await realpath(server.directory));
     const cases: readonly (readonly [string, number, string])[] = [
       [server.directory, 400, "That path is the Served Directory.\n"],
       [join(server.directory, "notes"), 400, "That path is inside the Served Directory.\n"],
@@ -3485,7 +3484,6 @@ describe("a Side Directory", () => {
       [join(side, "note.txt"), 400, "That path is a file.\n"],
       [side, 409, "That directory is already a Side Directory.\n"],
       [link, 409, "That directory is already a Side Directory.\n"],
-      [parent, 400, "That path contains the Served Directory.\n"],
     ];
     for (const [path, status, message] of cases) {
       const response = await post(server, "/api/side-directories", { path });
@@ -3510,6 +3508,145 @@ describe("a Side Directory", () => {
         },
       ],
     });
+  });
+
+  it("opens and saves a file sitting in a wide parent of the Served Directory", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "house", "project");
+    await mkdir(project, { recursive: true });
+    const loose = join(wide, "loose.txt");
+    await writeFile(loose, "before\n", "utf8");
+    await writeFile(join(project, "inside.txt"), "in\n", "utf8");
+
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+
+    const added = await post(server, "/api/side-directories", { path: wide });
+    expect(added.status).toBe(201);
+    expect(await added.json()).toEqual({ directory: wide });
+
+    const opened = await get(server, `/api/text?path=${encodeURIComponent(loose)}`);
+    expect(opened.status).toBe(200);
+    expect(await opened.json()).toEqual({ path: loose, text: "before\n" });
+
+    const saved = await post(server, "/api/text", { path: loose, text: "after\n" });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ path: loose });
+    expect(await readFile(loose, "utf8")).toBe("after\n");
+    expect(await readFile(join(project, "inside.txt"), "utf8")).toBe("in\n");
+  });
+
+  it("leaves the Served Directory out of a parent listing, at any depth", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "nest", "project");
+    await mkdir(join(project, "inner"), { recursive: true });
+    await mkdir(join(wide, "nest", "other"), { recursive: true });
+    await writeFile(join(wide, "loose.txt"), "loose\n", "utf8");
+    await writeFile(join(wide, "nest", "beside.txt"), "beside\n", "utf8");
+    await writeFile(join(wide, "nest", "other", "note.txt"), "note\n", "utf8");
+    await writeFile(join(project, "secret.txt"), "secret\n", "utf8");
+    await writeFile(join(project, "inner", "deeper.txt"), "deeper\n", "utf8");
+
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: project,
+      entries: [
+        {
+          kind: "directory",
+          name: "inner",
+          path: "inner",
+          children: [{ kind: "text", name: "deeper.txt", path: "inner/deeper.txt" }],
+        },
+        { kind: "text", name: "secret.txt", path: "secret.txt" },
+      ],
+      sides: [
+        {
+          directory: wide,
+          entries: [
+            {
+              kind: "directory",
+              name: "nest",
+              path: join(wide, "nest"),
+              children: [
+                {
+                  kind: "directory",
+                  name: "other",
+                  path: join(wide, "nest", "other"),
+                  children: [
+                    {
+                      kind: "text",
+                      name: "note.txt",
+                      path: join(wide, "nest", "other", "note.txt"),
+                    },
+                  ],
+                },
+                { kind: "text", name: "beside.txt", path: join(wide, "nest", "beside.txt") },
+              ],
+            },
+            { kind: "text", name: "loose.txt", path: join(wide, "loose.txt") },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("does not walk a symbolic link into the omitted Served Directory", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "nest", "project");
+    await mkdir(project, { recursive: true });
+    const secret = join(project, "secret.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    await writeFile(join(wide, "loose.txt"), "loose\n", "utf8");
+    await writeFile(join(wide, "nest", "beside.txt"), "beside\n", "utf8");
+    const standIn = join(wide, "nest", "stand-in");
+    await symlink(project, standIn);
+    const through = join(standIn, "secret.txt");
+
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: project,
+      entries: [{ kind: "text", name: "secret.txt", path: "secret.txt" }],
+      sides: [
+        {
+          directory: wide,
+          entries: [
+            {
+              kind: "directory",
+              name: "nest",
+              path: join(wide, "nest"),
+              children: [
+                { kind: "text", name: "beside.txt", path: join(wide, "nest", "beside.txt") },
+              ],
+            },
+            { kind: "text", name: "loose.txt", path: join(wide, "loose.txt") },
+          ],
+        },
+      ],
+    });
+
+    expect((await get(server, `/api/text?path=${encodeURIComponent(through)}`)).status).toBe(400);
+    expect((await post(server, "/api/text", { path: through, text: "changed\n" })).status).toBe(
+      400,
+    );
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
   });
 });
 

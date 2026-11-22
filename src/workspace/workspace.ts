@@ -15,6 +15,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -503,20 +504,46 @@ export async function cleanNotebookRunsAndSessions(
   }
 }
 
-async function readTree(directory: string, root: string): Promise<TreeEntry[]> {
+/**
+ * Whether `path` is `omit`, or inside it. A listing names the directory it
+ * must not show, so a parent can list the files beside that directory.
+ */
+async function omitted(path: string, omit: string | undefined): Promise<boolean> {
+  if (omit === undefined) return false;
+  try {
+    const real = await realpath(path);
+    return real === omit || within(omit, real);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (
+      code === "ENOENT" ||
+      code === "ENOTDIR" ||
+      code === "ELOOP" ||
+      code === "EACCES" ||
+      code === "EPERM"
+    ) {
+      return false;
+    }
+    throw cause;
+  }
+}
+
+async function readTree(directory: string, root: string, omit?: string): Promise<TreeEntry[]> {
   const dirents = await readdir(directory, { withFileTypes: true }).catch(() => []);
   const entries: TreeEntry[] = [];
 
   for (const dirent of dirents) {
     if (isSkipped(dirent.name)) continue;
     const path = join(directory, dirent.name);
+    // A symbolic link is not walked, so it cannot stand in for a directory left out.
+    if (omit !== undefined && (dirent.isSymbolicLink() || (await omitted(path, omit)))) continue;
     const relativePath = pathWithin(root, path);
     if (dirent.isDirectory()) {
       entries.push({
         kind: "directory",
         name: dirent.name,
         path: relativePath,
-        children: await readTree(path, root),
+        children: await readTree(path, root, omit),
       });
     } else if (dirent.isFile()) {
       const notebook =
@@ -962,7 +989,12 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 }
 
 export const listNotebooks = (directory: string) => createWorkspace({ directory }).listNotebooks();
-export const listTree = (directory: string) => createWorkspace({ directory }).listTree();
+/** The directory as the sidebar lists it. `omit`, when named, is left out, and so is everything inside it. */
+export async function listTree(directory: string, omit?: string): Promise<TreeEntry[]> {
+  const root = resolve(directory);
+  const leftOut = omit === undefined ? undefined : await realpath(omit);
+  return readTree(root, root, leftOut);
+}
 export const copyNotebook = (directory: string, from: string, to: string) =>
   createWorkspace({ directory }).copyNotebook(from, to);
 export const branchNotebook = (directory: string, from: string, cell: string, to: string) =>

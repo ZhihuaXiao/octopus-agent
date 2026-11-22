@@ -405,11 +405,17 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
   });
 }
 
-/** The Served Directory, then each Side Directory, so the sidebar can draw both. */
+/**
+ * The Served Directory, then each Side Directory, so the sidebar can draw both.
+ * A parent Side Directory leaves the Served Directory out of its listing.
+ */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
   const sides = [];
   for (const directory of served.sides.list()) {
-    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+    sides.push({
+      directory,
+      entries: entriesFrom(directory, await listTree(directory, served.directory)),
+    });
   }
   json(response, 200, {
     directory: served.directory,
