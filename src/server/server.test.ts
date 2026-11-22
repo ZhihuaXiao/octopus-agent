@@ -1,5 +1,6 @@
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -16,6 +17,8 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import { unzipSync } from "fflate";
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -3510,6 +3513,186 @@ describe("a Side Directory", () => {
         },
       ],
     });
+  });
+
+  it("does not review a file edited in a Side Directory", async () => {
+    const server = await serve({
+      "hello.md": [
+        "```bash id=write",
+        "while [ ! -f ready ]; do sleep 0.05; done",
+        "printf 'from the run\\n' > made.txt",
+        "```",
+        "",
+      ].join("\n"),
+    });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const note = join(side, "note.txt");
+    await writeFile(note, "before\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const session = await open(server, "hello.md");
+    const browser = await watch(server, session.id);
+    expect(await run(server, session.id)).toBe(202);
+    await browser.next("cell-started");
+
+    const saved = await post(server, "/api/text", { path: note, text: "by hand\n" });
+    expect(saved.status).toBe(200);
+    await writeFile(join(server.directory, "ready"), "");
+
+    await browser.next("run-ended");
+    expect(await settled(server, session.id)).toMatchObject({
+      reviews: [{ path: "made.txt", kind: "created" }],
+    });
+    expect(await readFile(note, "utf8")).toBe("by hand\n");
+    expect(await readFile(join(server.directory, "made.txt"), "utf8")).toBe("from the run\n");
+    await browser.close();
+  });
+
+  it("does not let a Run use a Side Directory as somewhere a Cell may write", async () => {
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const note = join(side, "note.txt");
+    await writeFile(note, "leave\n", "utf8");
+    const server = await serve({
+      "here.md": "```bash id=where\npwd\nprintf 'in\\n' > made.txt\n```\n",
+      "there.md": [
+        "---",
+        `workspace: ${JSON.stringify(side)}`,
+        "---",
+        "",
+        "```bash id=write",
+        "printf 'touched\\n' > from-run.txt",
+        "```",
+        "",
+      ].join("\n"),
+    });
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const here = await open(server, "here.md");
+    expect(await run(server, here.id)).toBe(202);
+    const written = await settled(server, here.id);
+    expect(written.cells[0]).toMatchObject({ status: "ok", text: `${server.directory}\n` });
+    expect(await readFile(join(server.directory, "made.txt"), "utf8")).toBe("in\n");
+    expect(await readdir(side)).toEqual(["note.txt"]);
+
+    const there = await open(server, "there.md");
+    const browser = await watch(server, there.id);
+    expect(await run(server, there.id)).toBe(202);
+    const refused = await browser.next("run-refused");
+    expect(refused.refusal).toEqual({
+      kind: "workspace",
+      problems: [`Its workspace ${side} is outside the directories cells may use.`],
+    });
+    expect(await readFile(note, "utf8")).toBe("leave\n");
+    expect(await readdir(side)).toEqual(["note.txt"]);
+    await browser.close();
+  });
+
+  it("does not list a directory a Cell may write as a Side Directory", async () => {
+    const extra = await realpath(await mkdtemp(join(tmpdir(), "octo-access-")));
+    await writeFile(join(extra, "data.txt"), "x\n", "utf8");
+    const server = await serve(
+      {
+        "there.md": [
+          "---",
+          `workspace: ${JSON.stringify(extra)}`,
+          "---",
+          "",
+          "```bash id=write",
+          "printf 'from the run\\n' > from-run.txt",
+          "```",
+          "",
+        ].join("\n"),
+      },
+      unusedAgent(),
+      { access: cellAccess([extra]) },
+    );
+
+    expect(await (await get(server, "/api/tree")).json()).toMatchObject({ sides: [] });
+
+    const session = await open(server, "there.md");
+    expect(await run(server, session.id)).toBe(202);
+    expect((await settled(server, session.id)).cells[0]).toMatchObject({ status: "ok" });
+    expect(await readFile(join(extra, "from-run.txt"), "utf8")).toBe("from the run\n");
+    expect(await (await get(server, "/api/tree")).json()).toMatchObject({ sides: [] });
+  });
+
+  it("exports a bundle that does not carry the Side Directory set", async () => {
+    const server = await serve({ "hello.md": hello });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    await writeFile(join(side, "note.txt"), "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const exported = await get(server, "/api/bundles/export?notebook=hello.md");
+    expect(exported.status).toBe(200);
+    const bytes = new Uint8Array(await exported.arrayBuffer());
+    const entries = unzipSync(bytes);
+    expect(Object.keys(entries).sort()).toEqual(["manifest.json", "notebook.md"]);
+    for (const contents of Object.values(entries)) {
+      expect(Buffer.from(contents).toString("utf8")).not.toContain(side);
+    }
+    expect(await readFile(join(server.directory, "hello.md"), "utf8")).toBe(hello);
+    expect(await (await get(server, "/api/tree")).json()).toMatchObject({
+      sides: [{ directory: side }],
+    });
+
+    const fresh = await serve();
+    const imported = await fetch(new URL("/api/bundles/import", fresh.url), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokenOf(fresh)}`,
+        "content-type": "application/octet-stream",
+      },
+      body: bytes,
+    });
+    expect(imported.status).toBe(201);
+    expect(await (await get(fresh, "/api/tree")).json()).toEqual({
+      directory: fresh.directory,
+      entries: [{ kind: "notebook", name: "hello.md", path: "hello.md", title: "Hello" }],
+      sides: [],
+    });
+  });
+
+  it("keeps the Side Directory set in the Served Directory's .octo, so copying that folder copies it", async () => {
+    const server = await serve({ "hello.md": hello, "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    await writeFile(join(side, "note.txt"), "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+    expect(await readFile(join(server.directory, "hello.md"), "utf8")).toBe(hello);
+
+    const copied = join(await mkdtemp(join(tmpdir(), "octo-copy-")), "project");
+    await cp(server.directory, copied, { recursive: true });
+    const again = await startServer({ port: 0, directory: copied, agent: unusedAgent().create });
+    running.push(again);
+    expect(await (await get(again, "/api/tree")).json()).toEqual({
+      directory: again.directory,
+      entries: [
+        { kind: "notebook", name: "hello.md", path: "hello.md", title: "Hello" },
+        { kind: "text", name: "inside.txt", path: "inside.txt" },
+      ],
+      sides: [
+        {
+          directory: side,
+          entries: [{ kind: "text", name: "note.txt", path: join(side, "note.txt") }],
+        },
+      ],
+    });
+
+    const bare = join(await mkdtemp(join(tmpdir(), "octo-bare-")), "project");
+    await cp(server.directory, bare, { recursive: true });
+    await rm(join(bare, ".octo"), { recursive: true });
+    const without = await startServer({ port: 0, directory: bare, agent: unusedAgent().create });
+    running.push(without);
+    expect(await (await get(without, "/api/tree")).json()).toMatchObject({ sides: [] });
+
+    const onlyNotebook = await mkdtemp(join(tmpdir(), "octo-notebook-"));
+    await cp(join(server.directory, "hello.md"), join(onlyNotebook, "hello.md"));
+    const notebookOnly = await startServer({
+      port: 0,
+      directory: onlyNotebook,
+      agent: unusedAgent().create,
+    });
+    running.push(notebookOnly);
+    expect(await (await get(notebookOnly, "/api/tree")).json()).toMatchObject({ sides: [] });
   });
 });
 
