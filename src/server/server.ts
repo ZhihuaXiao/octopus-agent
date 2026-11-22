@@ -84,7 +84,11 @@ import {
   removeWorkspaceFile,
   storeWorkspaceFile,
 } from "./notebooks.js";
-import { type SideDirectorySet, openSideDirectorySet } from "./side-directories.js";
+import {
+  type SideDirectorySet,
+  listedSideDirectory,
+  openSideDirectorySet,
+} from "./side-directories.js";
 import { listInstalledSkills } from "./skills.js";
 import {
   type NotebookSessions,
@@ -428,15 +432,27 @@ function withoutSideDirectoriesInside(
   return kept;
 }
 
+/** One Side Directory in the tree response: its entries, or why it cannot be read. */
+type SideTree =
+  | { readonly directory: string; readonly entries: TreeEntry[] }
+  | { readonly directory: string; readonly problem: string };
+
 /**
  * The Served Directory, then each Side Directory, so the sidebar can draw both.
  * A parent leaves the Served Directory out. A Side Directory inside another
- * is left out of the wider listing.
+ * is left out of the wider listing. A folder that is absent is omitted and
+ * kept in the set. One that cannot be read fails on its own.
  */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
   const directories = served.sides.list();
-  const sides = [];
+  const sides: SideTree[] = [];
   for (const directory of directories) {
+    const found = await listedSideDirectory(directory);
+    if (found.kind === "absent") continue;
+    if (found.kind === "unreadable") {
+      sides.push({ directory, problem: "That Side Directory cannot be read." });
+      continue;
+    }
     const omitted = directories.filter((other) => within(directory, other));
     const entries = withoutSideDirectoriesInside(
       entriesFrom(directory, await listSideTree(directory, served.directory)),

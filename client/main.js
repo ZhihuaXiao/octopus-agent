@@ -1,6 +1,7 @@
 // @ts-check
 import { diffHunks, diffLines } from "./diff.js";
 import { adoptSnapshot, applyToolCall } from "./session-view.js";
+import { closeTextTab, openTextTab, renameTextTab, textTabsOnShow } from "./text-tabs.js";
 import {
   closeProbePopup,
   noteProbePopupClosed,
@@ -593,7 +594,7 @@ async function showList() {
  *   | { name: string, path: string, kind: "notebook", title: string, model?: string, mode?: string }
  *   | { name: string, path: string, kind: "text" }
  *   | { name: string, path: string, kind: "file" }} TreeNode
- * @typedef {{ directory: string, entries: TreeNode[] }} SideListing
+ * @typedef {{ directory: string, entries: TreeNode[] } | { directory: string, problem: string }} SideListing
  * @typedef {{ directory: string, entries: TreeNode[], sides?: SideListing[] }} FileTree
  */
 
@@ -680,7 +681,7 @@ function renderNodes(nodes, hand = false) {
       link.append(octoName(node.name));
       link.href = hashFor(node.path, "author");
       if (node.path === asked) link.setAttribute("aria-current", "page");
-      item.append(treeRow(link, node.path, "notebook"));
+      item.append(treeRow(link, node.path, "notebook", "served"));
       return item;
     }
     if (node.kind === "text" || node.kind === "notebook") {
@@ -689,13 +690,13 @@ function renderNodes(nodes, hand = false) {
       button.type = "button";
       if (node.path === openPane) button.setAttribute("aria-current", "page");
       if (reviewsOf().some((review) => review.path === node.path)) button.classList.add("pending");
-      button.addEventListener("click", () => openText(node.path));
-      item.append(treeRow(button, node.path, "text"));
+      button.addEventListener("click", () => openText(node.path, hand ? "side" : "served"));
+      item.append(treeRow(button, node.path, "text", hand ? "side" : "served"));
       return item;
     }
     const name = make("span", "tree-file-name", node.name);
     const item = make("li", "tree-file");
-    item.append(treeRow(name, node.path, "file"));
+    item.append(treeRow(name, node.path, "file", hand ? "side" : "served"));
     return item;
   });
 }
@@ -705,11 +706,12 @@ function renderNodes(nodes, hand = false) {
  * @param {HTMLElement} name
  * @param {string} path
  * @param {"notebook" | "text" | "file"} kind
+ * @param {import("./text-tabs.js").TabHome} home
  * @returns {HTMLDivElement}
  */
-function treeRow(name, path, kind) {
+function treeRow(name, path, kind, home) {
   const row = make("div", "tree-row");
-  row.append(name, fileMenu(path, kind));
+  row.append(name, fileMenu(path, kind, home));
   return row;
 }
 
@@ -807,13 +809,14 @@ function folderMenu(folder) {
  * not text has no Edit: there is nothing to open as text.
  * @param {string} path
  * @param {"notebook" | "text" | "file"} kind
+ * @param {import("./text-tabs.js").TabHome} home
  * @returns {HTMLButtonElement}
  */
-function fileMenu(path, kind) {
+function fileMenu(path, kind, home) {
   /** @type {TreeAction[]} */
   const actions = [];
   if (kind !== "file") {
-    actions.push({ label: "Edit", run: () => editTreeFile(path, kind) });
+    actions.push({ label: "Edit", run: () => editTreeFile(path, kind, home) });
   }
   if (kind === "notebook") {
     actions.push(
@@ -827,7 +830,7 @@ function fileMenu(path, kind) {
     );
   }
   if (kind !== "notebook" && isPreviewableFile(path)) {
-    actions.push({ label: "Preview", run: () => openTextWithPreview(path) });
+    actions.push({ label: "Preview", run: () => openTextWithPreview(path, home) });
   }
   actions.push(
     { label: "Rename", run: () => void renameTreeFile(path, kind) },
@@ -842,8 +845,9 @@ function fileMenu(path, kind) {
  * opens in its subtab with the editor focused.
  * @param {string} path
  * @param {"notebook" | "text"} kind
+ * @param {import("./text-tabs.js").TabHome} home
  */
-function editTreeFile(path, kind) {
+function editTreeFile(path, kind, home) {
   if (kind === "notebook") {
     if (watching?.state.notebook === path && view === "author" && !element("session").hidden) {
       openPane = "notebook";
@@ -858,7 +862,7 @@ function editTreeFile(path, kind) {
     return;
   }
   editFileOnOpen = path;
-  openText(path);
+  openText(path, home);
 }
 
 /**
@@ -1080,7 +1084,7 @@ async function deleteTreeFile(path) {
     if (!response.ok) {
       throw new Error((await response.text()).trim() || `The server answered ${response.status}`);
     }
-    if (textTabs.includes(path)) closeText(path);
+    if (shownTextTabs().includes(path)) closeText(path);
     if (opened) location.hash = "";
     else {
       const listedAgain = await refreshTree();
@@ -1113,7 +1117,8 @@ function drawTree(found) {
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
  * the existing non-notebook tab, where a Markdown or HTML file previews.
- * A Notebook file opens as text. The menu uploads into this directory, and a
+ * A Notebook file opens as text. A directory that cannot be read shows that
+ * failure instead of its entries. The menu uploads into this directory, and a
  * drop uses that same upload. Remove forgets the directory and leaves its
  * files, and does not close or mark an open tab.
  * @param {SideListing} side
@@ -1135,8 +1140,12 @@ function renderSide(side) {
     ]),
   );
   const list = make("ul", "tree");
-  const nodes = renderNodes(side.entries, true);
-  list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  if ("problem" in side) {
+    list.append(make("li", "tree-problem", side.problem));
+  } else {
+    const nodes = renderNodes(side.entries, true);
+    list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  }
   block.append(header, list);
   attachFolderDrop(block, side.directory);
   return block;
@@ -1269,8 +1278,7 @@ function renameTarget(current, given) {
  * @param {string} to
  */
 function followRenamedFile(from, to) {
-  const index = textTabs.indexOf(from);
-  if (index >= 0) textTabs[index] = to;
+  openTextTabs = renameTextTab(openTextTabs, from, to);
   if (fileDrafts.has(from)) {
     const draft = fileDrafts.get(from);
     if (draft !== undefined) fileDrafts.set(to, draft);
@@ -1651,13 +1659,18 @@ let watching;
 /** @type {View} */
 let view = "author";
 
-/** Text files open as subtabs, in the order they were opened. */
-/** @type {string[]} */
-let textTabs = [];
+/**
+ * Text files open on the page. A Side Directory tab stays when the Notebook
+ * changes. A Served Directory tab stays with the Notebook it was opened in.
+ * The same real path is one tab.
+ * @type {readonly import("./text-tabs.js").TextTab[]}
+ */
+let openTextTabs = [];
 
-/** Open subtabs remembered per notebook path. */
-/** @type {Map<string, string[]>} */
-const notebookTextTabs = new Map();
+/** Real paths of the text tabs to draw for the Notebook on show. */
+function shownTextTabs() {
+  return textTabsOnShow(openTextTabs, watching?.state.notebook);
+}
 
 /** The subtab on show: "notebook", or the path of a text file. */
 /** @type {string} */
@@ -1698,10 +1711,11 @@ function isPreviewableFile(path) {
 
 /**
  * @param {string} path
+ * @param {import("./text-tabs.js").TabHome} home
  */
-function openTextWithPreview(path) {
+function openTextWithPreview(path, home) {
   filePreviewModes.set(path, "preview");
-  openText(path);
+  openText(path, home);
 }
 
 /** Unsaved text of files being edited, by path, so changing subtab does not drop it. */
@@ -4835,7 +4849,7 @@ function renderSubtabs() {
     });
     tabs.push(notebookTab);
   }
-  for (const path of textTabs) {
+  for (const path of shownTextTabs()) {
     const wrap = make("span", "subtab-wrap");
     wrap.setAttribute("role", "tab");
     const pending = reviewsOf().some((review) => review.path === path);
@@ -4861,15 +4875,15 @@ function renderSubtabs() {
 
 /**
  * Opens `path` in a subtab. With a Notebook open, the subtab sits beside it;
- * otherwise the file is the page until it is closed.
+ * otherwise the file is the page until it is closed. A file from a Side
+ * Directory stays when the Notebook changes. A file from the Served Directory
+ * stays with the Notebook that is open. The same real path is one tab.
  * @param {string} path
+ * @param {import("./text-tabs.js").TabHome} [home]
  */
-function openText(path) {
+function openText(path, home = "served") {
   if (editFileOnOpen !== undefined && editFileOnOpen !== path) editFileOnOpen = undefined;
-  if (!textTabs.includes(path)) textTabs.push(path);
-  if (watching !== undefined) {
-    notebookTextTabs.set(watching.state.notebook, textTabs);
-  }
+  openTextTabs = openTextTab(openTextTabs, watching?.state.notebook, path, home);
   openPane = path;
   if (watching === undefined) {
     element("list").hidden = true;
@@ -4904,14 +4918,13 @@ function openText(path) {
  * @param {string} path
  */
 function closeText(path) {
-  const index = textTabs.indexOf(path);
-  textTabs = textTabs.filter((tab) => tab !== path);
-  if (watching !== undefined) {
-    notebookTextTabs.set(watching.state.notebook, textTabs);
-  }
+  const shown = shownTextTabs();
+  const index = shown.indexOf(path);
+  openTextTabs = closeTextTab(openTextTabs, watching?.state.notebook, path);
   fileDrafts.delete(path);
   if (openPane === path) {
-    const neighbor = textTabs[Math.min(Math.max(index, 0), textTabs.length - 1)];
+    const still = shownTextTabs();
+    const neighbor = still[Math.min(Math.max(index, 0), still.length - 1)];
     openPane = neighbor ?? "notebook";
   }
   if (watching === undefined) {
@@ -8073,28 +8086,31 @@ let asked = "";
 /** @param {string} notebook */
 async function showSession(notebook) {
   stopRunningTimer();
-  if (watching !== undefined) {
-    notebookTextTabs.set(watching.state.notebook, textTabs);
-  }
-  if (watching?.state.notebook !== notebook) {
-    openPane = "notebook";
-    textTabs = notebookTextTabs.get(notebook) ?? [];
-  }
+  // A text tab the module still draws — a Side Directory file, or this
+  // Notebook's own — stays on show. Anything else gives way to the Notebook.
+  const notebookChanged = watching?.state.notebook !== notebook;
+  const paneStays =
+    watching !== undefined && textTabsOnShow(openTextTabs, notebook).includes(openPane);
+  if (notebookChanged && !paneStays) openPane = "notebook";
   const editing = editOnOpen === notebook && view === "author";
   editOnOpen = undefined;
   draft = undefined;
   element("draft").replaceChildren();
   element("editor").hidden = true;
-  element("segments").hidden = view !== "author";
-  element("add-cells").hidden = view !== "author";
   closeViewMenu();
-  element("author-controls").hidden = view !== "author";
-  element("run-controls").hidden = view !== "run";
-  element("preview-controls").hidden = view !== "preview";
-  element("view-controls").hidden = false;
-  element("preview-view").hidden = view !== "preview";
-  // Drawn once the Notebook is open; a Run button with no form yet says nothing.
-  element("run-view").hidden = true;
+  // The file on show stays put, so the Notebook's own chrome waits until that
+  // pane is the one drawn.
+  if (!paneStays) {
+    element("segments").hidden = view !== "author";
+    element("add-cells").hidden = view !== "author";
+    element("author-controls").hidden = view !== "author";
+    element("run-controls").hidden = view !== "run";
+    element("preview-controls").hidden = view !== "preview";
+    element("view-controls").hidden = false;
+    element("preview-view").hidden = view !== "preview";
+    // Drawn once the Notebook is open; a Run button with no form yet says nothing.
+    element("run-view").hidden = true;
+  }
   element("list").hidden = true;
   element("session").hidden = false;
   const status = element("session-status");
@@ -8257,10 +8273,6 @@ function route() {
   );
   if (asked === "") {
     stopRunningTimer();
-    if (watching !== undefined) {
-      notebookTextTabs.set(watching.state.notebook, textTabs);
-    }
-    textTabs = [];
     openPane = "notebook";
     watching?.socket.close();
     watching = undefined;

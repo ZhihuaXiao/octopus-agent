@@ -17,9 +17,14 @@
  * Naming a directory already in the set, including by another path to the
  * same real directory, leaves the set unchanged. Removing one forgets that
  * path and leaves its files on disk.
+ *
+ * A stored path whose folder is absent stays in the set and is left out of
+ * the listing. A Side Directory that is there but cannot be read, including
+ * a stored path that is no longer a directory, fails on its own, and the
+ * other listings still draw.
  */
 
-import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { within } from "../util/paths.js";
@@ -161,6 +166,34 @@ async function locateDirectory(
     return { kind: "refused", status: 400, problem: "That path is a file." };
   }
   return { kind: "directory", directory };
+}
+
+/** How a stored Side Directory stands when the listing is drawn. */
+export type ListedSideDirectory =
+  { readonly kind: "absent" } | { readonly kind: "present" } | { readonly kind: "unreadable" };
+
+/**
+ * A missing folder is absent, so the listing omits it and the stored path
+ * stays. A folder that is there but cannot be read is unreadable, and so is
+ * a stored path that is no longer a directory. That one fails on its own.
+ */
+export async function listedSideDirectory(directory: string): Promise<ListedSideDirectory> {
+  try {
+    const info = await stat(directory);
+    if (!info.isDirectory()) return { kind: "unreadable" };
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { kind: "absent" };
+    return { kind: "unreadable" };
+  }
+  try {
+    await readdir(directory);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { kind: "absent" };
+    return { kind: "unreadable" };
+  }
+  return { kind: "present" };
 }
 
 /**

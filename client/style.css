@@ -223,6 +223,11 @@ body {
   font-style: italic;
 }
 
+.tree-problem {
+  padding: 0.15rem 0.4rem;
+  color: #ef4444;
+}
+
 .tree-menu-button {
   flex: none;
   width: 1.35rem;
