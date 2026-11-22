@@ -77,6 +77,7 @@ import {
   createNotebook,
   fileWithin,
   listNotebooks,
+  listSideTree,
   listTree,
   LONGEST_UPLOAD,
   readWorkspaceFile,
@@ -409,7 +410,7 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
   const sides = [];
   for (const directory of served.sides.list()) {
-    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+    sides.push({ directory, entries: entriesFrom(directory, await listSideTree(directory)) });
   }
   json(response, 200, {
     directory: served.directory,
