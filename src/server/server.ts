@@ -77,6 +77,7 @@ import {
   createNotebook,
   fileWithin,
   listNotebooks,
+  listSideTree,
   listTree,
   LONGEST_UPLOAD,
   readWorkspaceFile,
@@ -409,22 +410,55 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
   });
 }
 
+/**
+ * A wider Side Directory leaves out any other Side Directory inside it, so
+ * the same files are not listed twice. The narrower one keeps its own listing.
+ */
+function withoutSideDirectoriesInside(
+  entries: readonly TreeEntry[],
+  omitted: readonly string[],
+): TreeEntry[] {
+  const kept: TreeEntry[] = [];
+  for (const entry of entries) {
+    if (omitted.some((directory) => entry.path === directory || within(directory, entry.path))) {
+      continue;
+    }
+    kept.push(
+      entry.kind === "directory"
+        ? { ...entry, children: withoutSideDirectoriesInside(entry.children, omitted) }
+        : entry,
+    );
+  }
+  return kept;
+}
+
 /** One Side Directory in the tree response: its entries, or why it cannot be read. */
 type SideTree =
   | { readonly directory: string; readonly entries: TreeEntry[] }
   | { readonly directory: string; readonly problem: string };
 
-/** The Served Directory, then each Side Directory, so the sidebar can draw both. */
+/**
+ * The Served Directory, then each Side Directory, so the sidebar can draw both.
+ * A Side Directory inside another is left out of the wider listing. A folder
+ * that is absent is omitted and kept in the set. One that cannot be read fails
+ * on its own.
+ */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
+  const directories = served.sides.list();
   const sides: SideTree[] = [];
-  for (const directory of served.sides.list()) {
+  for (const directory of directories) {
     const found = await listedSideDirectory(directory);
     if (found.kind === "absent") continue;
     if (found.kind === "unreadable") {
       sides.push({ directory, problem: "That Side Directory cannot be read." });
       continue;
     }
-    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+    const omitted = directories.filter((other) => within(directory, other));
+    const entries = withoutSideDirectoriesInside(
+      entriesFrom(directory, await listSideTree(directory)),
+      omitted,
+    );
+    sides.push({ directory, entries });
   }
   json(response, 200, {
     directory: served.directory,
