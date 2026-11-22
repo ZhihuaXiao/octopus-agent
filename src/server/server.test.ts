@@ -3878,6 +3878,161 @@ describe("a Side Directory", () => {
       ],
     });
   });
+
+  it("leaves out a Side Directory whose folder is gone, and still lists the Served Directory and the other Side Directories", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const kept = await realpath(await mkdtemp(join(tmpdir(), "octo-side-kept-")));
+    const gone = await realpath(await mkdtemp(join(tmpdir(), "octo-side-gone-")));
+    const later = await realpath(await mkdtemp(join(tmpdir(), "octo-side-later-")));
+    await writeFile(join(kept, "kept.txt"), "kept\n", "utf8");
+    await writeFile(join(gone, "gone.txt"), "gone\n", "utf8");
+    await writeFile(join(later, "later.txt"), "later\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: kept })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: gone })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: later })).status).toBe(201);
+
+    await rm(gone, { recursive: true });
+
+    const response = await get(server, "/api/tree");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: kept,
+          entries: [{ kind: "text", name: "kept.txt", path: join(kept, "kept.txt") }],
+        },
+        {
+          directory: later,
+          entries: [{ kind: "text", name: "later.txt", path: join(later, "later.txt") }],
+        },
+      ],
+    });
+    expect(
+      JSON.parse(await readFile(join(server.directory, ".octo", "side-directories.json"), "utf8")),
+    ).toEqual([kept, gone, later]);
+  });
+
+  it("lists a Side Directory again, in its former place, when its folder returns", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const first = await realpath(await mkdtemp(join(tmpdir(), "octo-side-first-")));
+    const middle = await realpath(await mkdtemp(join(tmpdir(), "octo-side-middle-")));
+    const last = await realpath(await mkdtemp(join(tmpdir(), "octo-side-last-")));
+    await writeFile(join(first, "first.txt"), "first\n", "utf8");
+    await writeFile(join(middle, "middle.txt"), "middle\n", "utf8");
+    await writeFile(join(last, "last.txt"), "last\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: first })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: middle })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: last })).status).toBe(201);
+
+    await rm(middle, { recursive: true });
+    await mkdir(middle);
+    await writeFile(join(middle, "back.txt"), "back\n", "utf8");
+
+    const response = await get(server, "/api/tree");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: first,
+          entries: [{ kind: "text", name: "first.txt", path: join(first, "first.txt") }],
+        },
+        {
+          directory: middle,
+          entries: [{ kind: "text", name: "back.txt", path: join(middle, "back.txt") }],
+        },
+        {
+          directory: last,
+          entries: [{ kind: "text", name: "last.txt", path: join(last, "last.txt") }],
+        },
+      ],
+    });
+    expect(
+      JSON.parse(await readFile(join(server.directory, ".octo", "side-directories.json"), "utf8")),
+    ).toEqual([first, middle, last]);
+  });
+
+  it("shows that a Side Directory which is there but cannot be read failed, and still lists the others", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const kept = await realpath(await mkdtemp(join(tmpdir(), "octo-side-kept-")));
+    const blocked = await realpath(await mkdtemp(join(tmpdir(), "octo-side-blocked-")));
+    const later = await realpath(await mkdtemp(join(tmpdir(), "octo-side-later-")));
+    await writeFile(join(kept, "kept.txt"), "kept\n", "utf8");
+    await writeFile(join(blocked, "secret.txt"), "secret\n", "utf8");
+    await writeFile(join(later, "later.txt"), "later\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: kept })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: blocked })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: later })).status).toBe(201);
+
+    await chmod(blocked, 0o000);
+    try {
+      const response = await get(server, "/api/tree");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        directory: server.directory,
+        entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+        sides: [
+          {
+            directory: kept,
+            entries: [{ kind: "text", name: "kept.txt", path: join(kept, "kept.txt") }],
+          },
+          { directory: blocked, problem: "That Side Directory cannot be read." },
+          {
+            directory: later,
+            entries: [{ kind: "text", name: "later.txt", path: join(later, "later.txt") }],
+          },
+        ],
+      });
+      expect(
+        JSON.parse(
+          await readFile(join(server.directory, ".octo", "side-directories.json"), "utf8"),
+        ),
+      ).toEqual([kept, blocked, later]);
+    } finally {
+      await chmod(blocked, 0o700);
+    }
+  });
+
+  it("shows a stored path that is no longer a directory as that same failure, and does not treat it as missing", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const kept = await realpath(await mkdtemp(join(tmpdir(), "octo-side-kept-")));
+    const replaced = await realpath(await mkdtemp(join(tmpdir(), "octo-side-file-")));
+    const later = await realpath(await mkdtemp(join(tmpdir(), "octo-side-later-")));
+    await writeFile(join(kept, "kept.txt"), "kept\n", "utf8");
+    await writeFile(join(replaced, "note.txt"), "note\n", "utf8");
+    await writeFile(join(later, "later.txt"), "later\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: kept })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: replaced })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: later })).status).toBe(201);
+
+    await rm(replaced, { recursive: true });
+    await writeFile(replaced, "not a directory\n", "utf8");
+
+    const response = await get(server, "/api/tree");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: kept,
+          entries: [{ kind: "text", name: "kept.txt", path: join(kept, "kept.txt") }],
+        },
+        { directory: replaced, problem: "That Side Directory cannot be read." },
+        {
+          directory: later,
+          entries: [{ kind: "text", name: "later.txt", path: join(later, "later.txt") }],
+        },
+      ],
+    });
+    expect(
+      JSON.parse(await readFile(join(server.directory, ".octo", "side-directories.json"), "utf8")),
+    ).toEqual([kept, replaced, later]);
+    expect(await readFile(replaced, "utf8")).toBe("not a directory\n");
+  });
 });
 
 describe("renaming, uploading, and downloading a Side Directory file", () => {

@@ -594,7 +594,7 @@ async function showList() {
  *   | { name: string, path: string, kind: "notebook", title: string, model?: string, mode?: string }
  *   | { name: string, path: string, kind: "text" }
  *   | { name: string, path: string, kind: "file" }} TreeNode
- * @typedef {{ directory: string, entries: TreeNode[] }} SideListing
+ * @typedef {{ directory: string, entries: TreeNode[] } | { directory: string, problem: string }} SideListing
  * @typedef {{ directory: string, entries: TreeNode[], sides?: SideListing[] }} FileTree
  */
 
@@ -1117,7 +1117,8 @@ function drawTree(found) {
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
  * the existing non-notebook tab, where a Markdown or HTML file previews.
- * A Notebook file opens as text. The menu uploads into this directory, and a
+ * A Notebook file opens as text. A directory that cannot be read shows that
+ * failure instead of its entries. The menu uploads into this directory, and a
  * drop uses that same upload. Remove forgets the directory and leaves its
  * files, and does not close or mark an open tab.
  * @param {SideListing} side
@@ -1139,8 +1140,12 @@ function renderSide(side) {
     ]),
   );
   const list = make("ul", "tree");
-  const nodes = renderNodes(side.entries, true);
-  list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  if ("problem" in side) {
+    list.append(make("li", "tree-problem", side.problem));
+  } else {
+    const nodes = renderNodes(side.entries, true);
+    list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  }
   block.append(header, list);
   attachFolderDrop(block, side.directory);
   return block;
