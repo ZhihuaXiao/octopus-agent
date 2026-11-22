@@ -201,7 +201,7 @@ const DISCONNECT_ROUTE = "/api/disconnect";
 const NOTEBOOKS_ROUTE = "/api/notebooks";
 /** The served directory as folders and files, for the sidebar. */
 const TREE_ROUTE = "/api/tree";
-/** A Side Directory named for the Served Directory, listed after it. */
+/** Names a Side Directory for this Served Directory, or forgets one. */
 const SIDE_DIRECTORIES_ROUTE = "/api/side-directories";
 /** One text file under the served directory, for a subtab to show. */
 const TEXT_ROUTE = "/api/text";
@@ -488,6 +488,35 @@ async function addSideDirectory(
       return;
     case "refused":
       reply(response, added.status, `${added.problem}\n`);
+      return;
+  }
+}
+
+/**
+ * Forgets a Side Directory. The files stay on disk, and the path is no longer
+ * one this server will list or open.
+ */
+async function removeSideDirectory(
+  served: Served,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const body = await readJson(request);
+  if (!isRecord(body) || !hasKeys(body, ["path"]) || typeof body.path !== "string") {
+    reply(response, 400, "The request must name a directory, as JSON.\n");
+    return;
+  }
+  const removed = await served.sides.remove(body.path);
+  switch (removed.kind) {
+    case "removed":
+      response.writeHead(204);
+      response.end();
+      return;
+    case "absent":
+      reply(response, 404, "That directory is not a Side Directory.\n");
+      return;
+    case "refused":
+      reply(response, removed.status, `${removed.problem}\n`);
       return;
   }
 }
@@ -2321,7 +2350,9 @@ async function handle(
     return;
   }
   if (pathname === SIDE_DIRECTORIES_ROUTE) {
-    if (permitted(WRITES, request, response)) await addSideDirectory(served, request, response);
+    if (!permitted([...WRITES, "DELETE"], request, response)) return;
+    if (request.method === "DELETE") await removeSideDirectory(served, request, response);
+    else await addSideDirectory(served, request, response);
     return;
   }
   if (pathname === TREE_ROUTE) {

@@ -1110,17 +1110,26 @@ function drawTree(found) {
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
  * the existing non-notebook tab. A Notebook file opens as text. A directory
- * that cannot be read shows that failure instead of its entries.
+ * that cannot be read shows that failure instead of its entries. Remove
+ * forgets the directory and leaves its files, and does not close or mark an
+ * open tab.
  * @param {SideListing} side
  * @returns {HTMLElement}
  */
 function renderSide(side) {
   const block = make("section", "side-directory");
+  const header = make("div", "side-directory-header");
   const heading = make("h2", "tree-root");
   const leaf = side.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? side.directory;
   heading.textContent = `${leaf}/`;
   heading.title = side.directory;
   heading.setAttribute("aria-label", `Side Directory ${leaf}`);
+  header.append(
+    heading,
+    treeMenuButton(`Actions for Side Directory ${leaf}`, [
+      { label: "Remove", run: () => void removeSideDirectory(side.directory) },
+    ]),
+  );
   const list = make("ul", "tree");
   if ("problem" in side) {
     list.append(make("li", "tree-problem", side.problem));
@@ -1128,8 +1137,34 @@ function renderSide(side) {
     const nodes = renderNodes(side.entries, true);
     list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
   }
-  block.append(heading, list);
+  block.append(header, list);
   return block;
+}
+
+/**
+ * Forgets `directory` as a Side Directory. The files stay on disk. Open text
+ * tabs stay open and unmarked: this does not close one, and it does not draw
+ * a line through a title.
+ * @param {string} directory
+ */
+async function removeSideDirectory(directory) {
+  const leaf = directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+  if (!window.confirm(`Remove “${leaf}” from the sidebar? The files stay on disk.`)) return;
+  const status = element("tree-status");
+  try {
+    const response = await request("/api/side-directories", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: directory }),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()).trim() || `The server answered ${response.status}`);
+    }
+    const listedAgain = await refreshTree();
+    if (listedAgain) status.textContent = `Removed ${leaf}.`;
+  } catch (cause) {
+    status.textContent = `Could not remove: ${describe(cause)}`;
+  }
 }
 
 /**
