@@ -607,10 +607,10 @@ async function serveWorkspaceFile(
     return;
   }
   if (WRITES.includes(request.method ?? "")) {
-    await uploadWorkspaceFile(served.directory, name, request, response);
+    await uploadWorkspaceFile(served, name, request, response);
     return;
   }
-  await downloadWorkspaceFile(served.directory, name, response);
+  await downloadWorkspaceFile(served, name, response);
 }
 
 /**
@@ -643,11 +643,12 @@ async function deleteWorkspaceFile(
 
 /** The file `name` names, offered for download under its own name. */
 async function downloadWorkspaceFile(
-  directory: string,
+  served: Served,
   name: string,
   response: ServerResponse,
 ): Promise<void> {
-  const read = await readWorkspaceFile(directory, name);
+  const placed = await served.sides.readFile(name);
+  const read = placed.kind === "outside" ? await readWorkspaceFile(served.directory, name) : placed;
   switch (read.kind) {
     case "invalid":
       reply(response, 400, "That is not a file under this directory.\n");
@@ -666,9 +667,9 @@ async function downloadWorkspaceFile(
   }
 }
 
-/** Writes the body to `name`, when that name is a file the column could list. */
+/** Writes the body to `name`, when that name is a file a column could list. */
 async function uploadWorkspaceFile(
-  directory: string,
+  served: Served,
   name: string,
   request: IncomingMessage,
   response: ServerResponse,
@@ -678,7 +679,9 @@ async function uploadWorkspaceFile(
     reply(response, 413, "That file is too large to upload here.\n");
     return;
   }
-  const stored = await storeWorkspaceFile(directory, name, bytes);
+  const placed = await served.sides.storeFile(name, bytes);
+  const stored =
+    placed.kind === "outside" ? await storeWorkspaceFile(served.directory, name, bytes) : placed;
   switch (stored.kind) {
     case "saved":
       json(response, 201, { path: stored.path });
@@ -1042,7 +1045,9 @@ async function renameOther(
     return;
   }
 
-  const renamed = await served.sessions.renameFile(body.from, body.to);
+  const placed = await served.sides.renameFile(body.from, body.to);
+  const renamed =
+    placed.kind === "outside" ? await served.sessions.renameFile(body.from, body.to) : placed;
   switch (renamed.kind) {
     case "absent":
       notFound(response);

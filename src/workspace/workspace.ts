@@ -220,6 +220,31 @@ function visibleFile(directory: string, name: string): string | undefined {
   return isHiddenPath(pathWithin(directory, file)) ? undefined : file;
 }
 
+/**
+ * Whether reaching `file` from `directory` steps through a symbolic link.
+ * A component that is not there yet is not a link, so a new name can still
+ * ask for a folder that does not exist.
+ */
+async function followsLink(directory: string, file: string): Promise<boolean> {
+  let current = file;
+  while (current !== directory) {
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        current = dirname(current);
+        continue;
+      }
+      throw cause;
+    }
+    if (info.isSymbolicLink()) return true;
+    current = dirname(current);
+  }
+  return false;
+}
+
 async function walkFile(directory: string, file: string): Promise<"file" | "folder" | "missing"> {
   let current = file;
   while (current !== directory) {
@@ -599,6 +624,17 @@ async function assignField(
 export interface WorkspaceOptions {
   readonly directory: string;
   readonly chatDirectory?: string | undefined;
+  /**
+   * When set, a Markdown file that has Cells is renamed as a file. A Side
+   * Directory uses this: that file is text there, not a Notebook Session.
+   */
+  readonly renameNotebookFiles?: boolean;
+  /**
+   * When set, a name the Served Directory listing leaves out is still a file.
+   * A Side Directory uses this: `node_modules` and names that start with `.`
+   * are part of the directory the user added.
+   */
+  readonly includeHidden?: boolean;
 }
 
 export interface Workspace {
@@ -632,6 +668,8 @@ export interface Workspace {
 export function createWorkspace(options: WorkspaceOptions): Workspace {
   const directory = resolve(options.directory);
   const chatDirectory = options.chatDirectory;
+  const placedFile = (name: string): string | undefined =>
+    options.includeHidden ? fileWithin(directory, name) : visibleFile(directory, name);
 
   return {
     directory,
@@ -660,7 +698,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 
     readFile(name: string): Promise<WorkspaceRead> {
       return (async () => {
-        const file = visibleFile(directory, name);
+        const file = placedFile(name);
         if (file === undefined) return { kind: "invalid" as const };
         if ((await walkFile(directory, file)) !== "file") return { kind: "absent" as const };
 
@@ -693,7 +731,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     storeFile(name: string, bytes: Buffer): Promise<WorkspaceStored> {
       return (async () => {
         if (bytes.length > LONGEST_UPLOAD) return { kind: "too-large" as const };
-        const file = visibleFile(directory, name);
+        const file = placedFile(name);
         if (file === undefined) return outside(directory);
         const path = pathWithin(directory, file);
         const prepared = await prepareUpload(directory, file);
@@ -751,10 +789,23 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     async renameFile(from: string, to: string): Promise<RenamedFile> {
       const source = fileWithin(directory, from);
       const target = fileWithin(directory, to);
-      if (source === undefined || isHiddenPath(pathWithin(directory, source))) {
+      if (
+        source === undefined ||
+        (!options.includeHidden && isHiddenPath(pathWithin(directory, source)))
+      ) {
         return { kind: "absent" };
       }
-      if (target === undefined || isHiddenPath(pathWithin(directory, target))) {
+      if (
+        target === undefined ||
+        (!options.includeHidden && isHiddenPath(pathWithin(directory, target)))
+      ) {
+        return {
+          kind: "invalid",
+          problem: `The new name must be a file under ${directory}.`,
+        };
+      }
+      if (await followsLink(directory, source)) return { kind: "absent" };
+      if (await followsLink(directory, target)) {
         return {
           kind: "invalid",
           problem: `The new name must be a file under ${directory}.`,
@@ -770,7 +821,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         throw cause;
       }
       if (!info.isFile()) return { kind: "absent" };
-      if (extname(source) === NOTEBOOK_EXTENSION) {
+      if (!options.renameNotebookFiles && extname(source) === NOTEBOOK_EXTENSION) {
         const entry = await readEntry(directory, source);
         if (entry !== undefined) return { kind: "notebook" };
       }

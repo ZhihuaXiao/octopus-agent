@@ -4035,6 +4035,196 @@ describe("a Side Directory", () => {
   });
 });
 
+describe("renaming, uploading, and downloading a Side Directory file", () => {
+  it("renames a file in a Side Directory", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const note = join(side, "note.txt");
+    await writeFile(note, "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const renamed = await post(server, "/api/files/rename", {
+      from: note,
+      to: join(side, "copy.txt"),
+    });
+
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toEqual({ path: join(side, "copy.txt") });
+    expect(await readFile(join(side, "copy.txt"), "utf8")).toBe("beside\n");
+    await expect(readFile(note, "utf8")).rejects.toThrow();
+    expect(await readFile(join(server.directory, "inside.txt"), "utf8")).toBe("in\n");
+  });
+
+  it("renames a notebook file in a Side Directory as a file", async () => {
+    const server = await serve();
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const notebook = join(side, "other.md");
+    await writeFile(notebook, hello, "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const renamed = await post(server, "/api/files/rename", {
+      from: notebook,
+      to: join(side, "renamed.md"),
+    });
+
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toEqual({ path: join(side, "renamed.md") });
+    expect(await readFile(join(side, "renamed.md"), "utf8")).toBe(hello);
+    await expect(readFile(notebook, "utf8")).rejects.toThrow();
+    const notebooks = await get(server, "/api/notebooks");
+    expect(notebooks.status).toBe(200);
+    expect(((await notebooks.json()) as { notebooks: unknown[] }).notebooks).toEqual([]);
+  });
+
+  it("uploads a file into a Side Directory and into one of its folders", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    await mkdir(join(side, "docs"));
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const intoRoot = await upload(server, join(side, "note.txt"), "beside\n");
+    const intoFolder = await upload(server, join(side, "docs", "picture.bin"), "xyz");
+
+    expect(intoRoot.status).toBe(201);
+    expect(await intoRoot.json()).toEqual({ path: join(side, "note.txt") });
+    expect(intoFolder.status).toBe(201);
+    expect(await intoFolder.json()).toEqual({ path: join(side, "docs", "picture.bin") });
+    expect(await readFile(join(side, "note.txt"), "utf8")).toBe("beside\n");
+    expect(await readFile(join(side, "docs", "picture.bin"), "utf8")).toBe("xyz");
+    expect(await readFile(join(server.directory, "inside.txt"), "utf8")).toBe("in\n");
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: side,
+          entries: [
+            {
+              kind: "directory",
+              name: "docs",
+              path: join(side, "docs"),
+              children: [
+                { kind: "file", name: "picture.bin", path: join(side, "docs", "picture.bin") },
+              ],
+            },
+            { kind: "text", name: "note.txt", path: join(side, "note.txt") },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("downloads a text file from a Side Directory", async () => {
+    const server = await serve();
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    await writeFile(join(side, "note.txt"), "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const response = await download(server, join(side, "note.txt"));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/octet-stream");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-disposition")).toBe(
+      "attachment; filename=\"note.txt\"; filename*=UTF-8''note.txt",
+    );
+    expect(await response.text()).toBe("beside\n");
+  });
+
+  it("refuses a path outside the Served Directory and every Side Directory", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "octo-outside-")));
+    const note = join(side, "note.txt");
+    const other = join(outside, "other.txt");
+    await writeFile(note, "beside\n", "utf8");
+    await writeFile(other, "leave\n", "utf8");
+    await symlink(outside, join(side, "linked"));
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    expect((await download(server, other)).status).toBe(400);
+    expect((await upload(server, join(outside, "planted.txt"), "nope\n")).status).toBe(400);
+    const taken = await post(server, "/api/files/rename", {
+      from: note,
+      to: join(outside, "taken.txt"),
+    });
+    expect(taken.status).toBe(400);
+    const stolen = await post(server, "/api/files/rename", {
+      from: other,
+      to: join(side, "stolen.txt"),
+    });
+    expect(stolen.status).toBe(404);
+
+    expect((await upload(server, join(side, "linked", "planted.txt"), "nope\n")).status).toBe(400);
+    expect((await download(server, join(side, "linked", "other.txt"))).status).toBe(404);
+    const through = await post(server, "/api/files/rename", {
+      from: join(side, "linked", "other.txt"),
+      to: join(side, "stolen.txt"),
+    });
+    expect(through.status).toBe(404);
+
+    expect(await readFile(note, "utf8")).toBe("beside\n");
+    expect(await readFile(other, "utf8")).toBe("leave\n");
+    expect(await readFile(join(server.directory, "inside.txt"), "utf8")).toBe("in\n");
+    await expect(readFile(join(outside, "planted.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(outside, "taken.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(side, "stolen.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("opens a Markdown or HTML file in a Side Directory for the text-tab preview", async () => {
+    const server = await serve();
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const notes = join(side, "notes.md");
+    const page = join(side, "page.html");
+    await writeFile(notes, "# Beside\n", "utf8");
+    await writeFile(page, "<p>Beside</p>\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const tree = (await (await get(server, "/api/tree")).json()) as {
+      sides: { entries: unknown[] }[];
+    };
+    expect(tree.sides[0]?.entries).toEqual([
+      { kind: "text", name: "notes.md", path: notes },
+      { kind: "text", name: "page.html", path: page },
+    ]);
+
+    const markdown = await get(server, `/api/text?path=${encodeURIComponent(notes)}`);
+    expect(markdown.status).toBe(200);
+    expect(await markdown.json()).toEqual({ path: notes, text: "# Beside\n" });
+
+    const html = await get(server, `/api/text?path=${encodeURIComponent(page)}`);
+    expect(html.status).toBe(200);
+    expect(await html.json()).toEqual({ path: page, text: "<p>Beside</p>\n" });
+  });
+
+  it("renames, uploads, and downloads a dot-name in a Side Directory", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const hidden = join(side, ".note.txt");
+    await writeFile(hidden, "secret\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const renamed = await post(server, "/api/files/rename", {
+      from: hidden,
+      to: join(side, ".copy.txt"),
+    });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toEqual({ path: join(side, ".copy.txt") });
+    expect(await readFile(join(side, ".copy.txt"), "utf8")).toBe("secret\n");
+
+    const uploaded = await upload(server, join(side, ".keep.txt"), "keep\n");
+    expect(uploaded.status).toBe(201);
+    expect(await readFile(join(side, ".keep.txt"), "utf8")).toBe("keep\n");
+
+    const response = await download(server, join(side, ".keep.txt"));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("keep\n");
+
+    expect((await upload(server, ".env", "KEY=1\n")).status).toBe(400);
+    await expect(readFile(join(server.directory, ".env"), "utf8")).rejects.toThrow();
+  });
+});
+
 describe("text files", () => {
   const writer = [
     "```bash id=write",

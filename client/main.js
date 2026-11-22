@@ -639,8 +639,11 @@ function reveal(notebook) {
  * What one folder holds: its folders, then its files. A Notebook opens as a
  * Notebook. A text file opens in a subtab. Any other file is only listed.
  * In a Side Directory, a Notebook file opens as text and does not become the
- * Notebook Session. A small menu on a folder uploads into it. The same menu
- * on a file edits it when it is text, renames it, downloads it, or deletes it.
+ * Notebook Session. A Markdown or HTML file previews in that same text tab.
+ * A small menu on a folder uploads into it, and dropping a file on the folder
+ * uses that same upload, in the Served Directory and in a Side Directory. The
+ * same menu on a file edits it when it is text, renames it, downloads it, or
+ * deletes it.
  * @param {TreeNode[]} nodes
  * @param {boolean} [hand] True when these nodes are a Side Directory.
  * @returns {HTMLLIElement[]}
@@ -1109,10 +1112,11 @@ function drawTree(found) {
 
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
- * the existing non-notebook tab. A Notebook file opens as text. A directory
- * that cannot be read shows that failure instead of its entries. Remove
- * forgets the directory and leaves its files, and does not close or mark an
- * open tab.
+ * the existing non-notebook tab, where a Markdown or HTML file previews.
+ * A Notebook file opens as text. A directory that cannot be read shows that
+ * failure instead of its entries. The menu uploads into this directory, and a
+ * drop uses that same upload. Remove forgets the directory and leaves its
+ * files, and does not close or mark an open tab.
  * @param {SideListing} side
  * @returns {HTMLElement}
  */
@@ -1127,6 +1131,7 @@ function renderSide(side) {
   header.append(
     heading,
     treeMenuButton(`Actions for Side Directory ${leaf}`, [
+      { label: "Upload", run: () => chooseUpload(side.directory) },
       { label: "Remove", run: () => void removeSideDirectory(side.directory) },
     ]),
   );
@@ -1138,6 +1143,7 @@ function renderSide(side) {
     list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
   }
   block.append(header, list);
+  attachFolderDrop(block, side.directory);
   return block;
 }
 
