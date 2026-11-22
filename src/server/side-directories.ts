@@ -11,7 +11,9 @@
  * and downloading one follow that same boundary.
  *
  * The Served Directory, anything inside it, a missing path, and a file are
- * refused. A parent that contains the Served Directory is refused too.
+ * refused. A parent of the Served Directory is allowed, however wide. A path
+ * that reaches a file only by walking into that Served Directory, including
+ * through a symbolic link, is refused.
  * Naming a directory already in the set, including by another path to the
  * same real directory, leaves the set unchanged. Removing one forgets that
  * path and leaves its files on disk.
@@ -98,6 +100,23 @@ async function writeSet(servedDirectory: string, directories: readonly string[])
 }
 
 /**
+ * Whether `absolute` is the Served Directory, or inside it, once a symbolic
+ * link is resolved. A parent listing leaves that directory out, so a link
+ * cannot stand in for it.
+ */
+async function overlapsServed(servedReal: string, absolute: string): Promise<boolean> {
+  try {
+    const real = await realpath(absolute);
+    return real === servedReal || within(servedReal, real);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return false;
+    if (code === "EACCES" || code === "EPERM") return false;
+    throw cause;
+  }
+}
+
+/**
  * The real file `name` names inside one Side Directory. A relative path is a
  * file of the Served Directory, so it is not looked for here.
  */
@@ -116,8 +135,7 @@ function sideFile(
 
 /**
  * The real directory `named` would add, or why it is not a Side Directory.
- * A parent of the Served Directory is refused: listing one, and leaving the
- * Served Directory out of it, is a later change.
+ * A parent of the Served Directory is a directory too, however wide.
  */
 async function locateDirectory(
   servedDirectory: string,
@@ -146,13 +164,6 @@ async function locateDirectory(
   const info = await stat(directory);
   if (!info.isDirectory()) {
     return { kind: "refused", status: 400, problem: "That path is a file." };
-  }
-  if (within(directory, servedReal)) {
-    return {
-      kind: "refused",
-      status: 400,
-      problem: "That path contains the Served Directory.",
-    };
   }
   return { kind: "directory", directory };
 }
@@ -196,6 +207,7 @@ function sideWorkspace(root: string): Workspace {
 /** The set stored for `servedDirectory`, or an empty one when none has been named. */
 export async function openSideDirectorySet(servedDirectory: string): Promise<SideDirectorySet> {
   const directories = await readSet(servedDirectory);
+  const servedReal = await realpath(servedDirectory);
   return {
     list: () => directories,
     async add(named: string): Promise<AddedSideDirectory> {
@@ -221,7 +233,9 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const servedRead = await readTextFile(servedDirectory, name);
       if (servedRead.kind !== "invalid") return servedRead;
       const side = sideFile(directories, name);
-      if (side === undefined) return { kind: "invalid" };
+      if (side === undefined || (await overlapsServed(servedReal, side.absolute))) {
+        return { kind: "invalid" };
+      }
       const read = await readTextFile(side.root, side.relativePath);
       if (read.kind === "text") return { kind: "text", path: side.absolute, text: read.text };
       return read;
@@ -230,7 +244,9 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const servedWrite = await writeTextFile(servedDirectory, name, text);
       if (servedWrite.kind !== "invalid") return servedWrite;
       const side = sideFile(directories, name);
-      if (side === undefined) return { kind: "invalid" };
+      if (side === undefined || (await overlapsServed(servedReal, side.absolute))) {
+        return { kind: "invalid" };
+      }
       const written = await writeTextFile(side.root, side.relativePath, text);
       if (written.kind === "saved") return { kind: "saved", path: side.absolute };
       return written;

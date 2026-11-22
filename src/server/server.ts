@@ -439,9 +439,9 @@ type SideTree =
 
 /**
  * The Served Directory, then each Side Directory, so the sidebar can draw both.
- * A Side Directory inside another is left out of the wider listing. A folder
- * that is absent is omitted and kept in the set. One that cannot be read fails
- * on its own.
+ * A parent leaves the Served Directory out. A Side Directory inside another
+ * is left out of the wider listing. A folder that is absent is omitted and
+ * kept in the set. One that cannot be read fails on its own.
  */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
   const directories = served.sides.list();
@@ -455,7 +455,7 @@ async function serveTree(served: Served, response: ServerResponse): Promise<void
     }
     const omitted = directories.filter((other) => within(directory, other));
     const entries = withoutSideDirectoriesInside(
-      entriesFrom(directory, await listSideTree(directory)),
+      entriesFrom(directory, await listSideTree(directory, served.directory)),
       omitted,
     );
     sides.push({ directory, entries });
