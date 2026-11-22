@@ -593,7 +593,7 @@ async function showList() {
  *   | { name: string, path: string, kind: "notebook", title: string, model?: string, mode?: string }
  *   | { name: string, path: string, kind: "text" }
  *   | { name: string, path: string, kind: "file" }} TreeNode
- * @typedef {{ directory: string, entries: TreeNode[] }} SideListing
+ * @typedef {{ directory: string, entries: TreeNode[] } | { directory: string, problem: string }} SideListing
  * @typedef {{ directory: string, entries: TreeNode[], sides?: SideListing[] }} FileTree
  */
 
@@ -1109,7 +1109,8 @@ function drawTree(found) {
 
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
- * the existing non-notebook tab. A Notebook file opens as text.
+ * the existing non-notebook tab. A Notebook file opens as text. A directory
+ * that cannot be read shows that failure instead of its entries.
  * @param {SideListing} side
  * @returns {HTMLElement}
  */
@@ -1121,8 +1122,12 @@ function renderSide(side) {
   heading.title = side.directory;
   heading.setAttribute("aria-label", `Side Directory ${leaf}`);
   const list = make("ul", "tree");
-  const nodes = renderNodes(side.entries, true);
-  list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  if ("problem" in side) {
+    list.append(make("li", "tree-problem", side.problem));
+  } else {
+    const nodes = renderNodes(side.entries, true);
+    list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  }
   block.append(heading, list);
   return block;
 }

@@ -83,7 +83,11 @@ import {
   removeWorkspaceFile,
   storeWorkspaceFile,
 } from "./notebooks.js";
-import { type SideDirectorySet, openSideDirectorySet } from "./side-directories.js";
+import {
+  type SideDirectorySet,
+  listedSideDirectory,
+  openSideDirectorySet,
+} from "./side-directories.js";
 import { listInstalledSkills } from "./skills.js";
 import {
   type NotebookSessions,
@@ -405,10 +409,21 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
   });
 }
 
+/** One Side Directory in the tree response: its entries, or why it cannot be read. */
+type SideTree =
+  | { readonly directory: string; readonly entries: TreeEntry[] }
+  | { readonly directory: string; readonly problem: string };
+
 /** The Served Directory, then each Side Directory, so the sidebar can draw both. */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
-  const sides = [];
+  const sides: SideTree[] = [];
   for (const directory of served.sides.list()) {
+    const found = await listedSideDirectory(directory);
+    if (found.kind === "absent") continue;
+    if (found.kind === "unreadable") {
+      sides.push({ directory, problem: "That Side Directory cannot be read." });
+      continue;
+    }
     sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
   }
   json(response, 200, {
