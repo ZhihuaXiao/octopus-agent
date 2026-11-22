@@ -528,12 +528,16 @@ export async function cleanNotebookRunsAndSessions(
   }
 }
 
-async function readTree(directory: string, root: string): Promise<TreeEntry[]> {
+async function readTree(
+  directory: string,
+  root: string,
+  skipped: (name: string) => boolean = isSkipped,
+): Promise<TreeEntry[]> {
   const dirents = await readdir(directory, { withFileTypes: true }).catch(() => []);
   const entries: TreeEntry[] = [];
 
   for (const dirent of dirents) {
-    if (isSkipped(dirent.name)) continue;
+    if (skipped(dirent.name)) continue;
     const path = join(directory, dirent.name);
     const relativePath = pathWithin(root, path);
     if (dirent.isDirectory()) {
@@ -541,7 +545,7 @@ async function readTree(directory: string, root: string): Promise<TreeEntry[]> {
         kind: "directory",
         name: dirent.name,
         path: relativePath,
-        children: await readTree(path, root),
+        children: await readTree(path, root, skipped),
       });
     } else if (dirent.isFile()) {
       const notebook =
@@ -1014,6 +1018,16 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 
 export const listNotebooks = (directory: string) => createWorkspace({ directory }).listNotebooks();
 export const listTree = (directory: string) => createWorkspace({ directory }).listTree();
+
+/**
+ * The folder tree of a Side Directory. It keeps `node_modules` and names that
+ * start with `.`, and lists what is inside them.
+ */
+export function listSideTree(directory: string): Promise<TreeEntry[]> {
+  const root = resolve(directory);
+  return readTree(root, root, () => false);
+}
+
 export const copyNotebook = (directory: string, from: string, to: string) =>
   createWorkspace({ directory }).copyNotebook(from, to);
 export const branchNotebook = (directory: string, from: string, cell: string, to: string) =>

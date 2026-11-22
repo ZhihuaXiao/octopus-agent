@@ -4,8 +4,8 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Adding a directory and another directory inside it keeps both Side Directories
-- [ ] The outer listing omits the inner Side Directory
-- [ ] The inner Side Directory keeps its own listing
+- [x] Adding a directory and another directory inside it keeps both Side Directories
+- [x] The outer listing omits the inner Side Directory
+- [x] The inner Side Directory keeps its own listing
