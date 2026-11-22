@@ -138,7 +138,8 @@ body {
   outline-offset: -1px;
 }
 
-.sidebar.tree-drop-target {
+.sidebar.tree-drop-target,
+.side-directory.tree-drop-target {
   background: color-mix(in srgb, #3b82f6 8%, transparent);
   outline: 2px dashed #3b82f6;
   outline-offset: -4px;

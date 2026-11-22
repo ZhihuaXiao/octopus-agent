@@ -639,8 +639,11 @@ function reveal(notebook) {
  * What one folder holds: its folders, then its files. A Notebook opens as a
  * Notebook. A text file opens in a subtab. Any other file is only listed.
  * In a Side Directory, a Notebook file opens as text and does not become the
- * Notebook Session. A small menu on a folder uploads into it. The same menu
- * on a file edits it when it is text, renames it, downloads it, or deletes it.
+ * Notebook Session. A Markdown or HTML file previews in that same text tab.
+ * A small menu on a folder uploads into it, and dropping a file on the folder
+ * uses that same upload, in the Served Directory and in a Side Directory. The
+ * same menu on a file edits it when it is text, renames it, downloads it, or
+ * deletes it.
  * @param {TreeNode[]} nodes
  * @param {boolean} [hand] True when these nodes are a Side Directory.
  * @returns {HTMLLIElement[]}
@@ -1109,21 +1112,26 @@ function drawTree(found) {
 
 /**
  * One Side Directory, drawn after the Served Directory. A text file opens in
- * the existing non-notebook tab. A Notebook file opens as text.
+ * the existing non-notebook tab, where a Markdown or HTML file previews.
+ * A Notebook file opens as text. The menu and a drop upload into this
+ * directory with the same upload a Served Directory folder uses.
  * @param {SideListing} side
  * @returns {HTMLElement}
  */
 function renderSide(side) {
   const block = make("section", "side-directory");
-  const heading = make("h2", "tree-root");
+  const heading = make("div", "sidebar-header");
+  const title = make("h2", "tree-root");
   const leaf = side.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? side.directory;
-  heading.textContent = `${leaf}/`;
-  heading.title = side.directory;
-  heading.setAttribute("aria-label", `Side Directory ${leaf}`);
+  title.textContent = `${leaf}/`;
+  title.title = side.directory;
+  title.setAttribute("aria-label", `Side Directory ${leaf}`);
+  heading.append(title, folderMenu(side.directory));
   const list = make("ul", "tree");
   const nodes = renderNodes(side.entries, true);
   list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
   block.append(heading, list);
+  attachFolderDrop(block, side.directory);
   return block;
 }
 
