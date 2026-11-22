@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   closeTextTab,
+  drawnTextTabs,
+  fileDeleted,
   openTextTab,
   renameTextTab,
+  fileReturned,
+  saveTextTab,
+  sideDirectoriesGone,
   textTabsOnShow,
 } from "../../client/text-tabs.js";
 
@@ -117,6 +122,124 @@ describe("closing a text tab", () => {
 
     expect(textTabsOnShow(open, "other.md")).toEqual([]);
     expect(textTabsOnShow(open, "work.md")).toEqual(["/srv/notes.txt"]);
+  });
+});
+
+describe("a deleted file", () => {
+  it("leaves a Served Directory tab open, with a red line and a body that says the file is not there", () => {
+    const open = openTextTab([], "work.md", "src/app.py", "served");
+    const deleted = fileDeleted(open, [], "src/app.py");
+
+    expect(textTabsOnShow(deleted.open, "work.md")).toEqual(["src/app.py"]);
+    expect(drawnTextTabs(deleted.open, "work.md", deleted.missing, new Map())).toEqual([
+      { path: "src/app.py", marked: true, body: "The file is not there." },
+    ]);
+  });
+
+  it("leaves a Side Directory tab open the same way", () => {
+    const open = openTextTab([], "work.md", "/side/notes.txt", "side");
+    const deleted = fileDeleted(open, [], "/side/notes.txt");
+
+    expect(textTabsOnShow(deleted.open, "other.md")).toEqual(["/side/notes.txt"]);
+    expect(drawnTextTabs(deleted.open, "other.md", deleted.missing, new Map())).toEqual([
+      { path: "/side/notes.txt", marked: true, body: "The file is not there." },
+    ]);
+  });
+
+  it("draws the same line when an open Side Directory file disappears because its directory is gone", () => {
+    let open = openTextTab([], "work.md", "/side/sub/notes.txt", "side");
+    open = openTextTab(open, "work.md", "/side-other/kept.txt", "side");
+    open = openTextTab(open, "work.md", "src/app.py", "served");
+    const missing = sideDirectoriesGone(open, [], ["/side"]);
+
+    expect(textTabsOnShow(open, "work.md")).toEqual([
+      "/side/sub/notes.txt",
+      "/side-other/kept.txt",
+      "src/app.py",
+    ]);
+    expect(drawnTextTabs(open, "work.md", missing, new Map())).toEqual([
+      { path: "/side/sub/notes.txt", marked: true, body: "The file is not there." },
+      { path: "/side-other/kept.txt", marked: false },
+      { path: "src/app.py", marked: false },
+    ]);
+  });
+
+  it("keeps a draft and writes it back, creating only that file's missing parents", () => {
+    const open = openTextTab([], "work.md", "/side/gone/nested/notes.txt", "side");
+    const drafts = new Map([["/side/gone/nested/notes.txt", "kept\n"]]);
+    const deleted = fileDeleted(open, [], "/side/gone/nested/notes.txt");
+
+    expect(drawnTextTabs(deleted.open, "work.md", deleted.missing, drafts)).toEqual([
+      {
+        path: "/side/gone/nested/notes.txt",
+        marked: true,
+        body: "The file is not there.",
+        draft: "kept\n",
+      },
+    ]);
+
+    const saved = saveTextTab(
+      deleted.open,
+      "work.md",
+      deleted.missing,
+      drafts,
+      "/side/gone/nested/notes.txt",
+    );
+    expect(saved.write).toEqual({
+      path: "/side/gone/nested/notes.txt",
+      text: "kept\n",
+      parents: ["/side", "/side/gone", "/side/gone/nested"],
+    });
+    expect(textTabsOnShow(saved.open, "work.md")).toEqual(["/side/gone/nested/notes.txt"]);
+    expect(drawnTextTabs(saved.open, "work.md", saved.missing, saved.drafts)).toEqual([
+      { path: "/side/gone/nested/notes.txt", marked: false },
+    ]);
+  });
+
+  it("writes a Served Directory draft back and names only that file's parents", () => {
+    const open = openTextTab([], "work.md", "src/pkg/app.py", "served");
+    const drafts = new Map([["src/pkg/app.py", "print(1)\n"]]);
+    const saved = saveTextTab(open, "work.md", ["src/pkg/app.py"], drafts, "src/pkg/app.py");
+
+    expect(saved.write).toEqual({
+      path: "src/pkg/app.py",
+      text: "print(1)\n",
+      parents: ["src", "src/pkg"],
+    });
+    expect(saved.missing).toEqual([]);
+    expect(saved.drafts.has("src/pkg/app.py")).toBe(false);
+  });
+
+  it("does not write, and leaves the line, when the tab has no draft", () => {
+    const open = openTextTab([], "work.md", "/side/notes.txt", "side");
+    const saved = saveTextTab(open, "work.md", ["/side/notes.txt"], new Map(), "/side/notes.txt");
+
+    expect(saved.write).toBeUndefined();
+    expect(drawnTextTabs(saved.open, "work.md", saved.missing, saved.drafts)).toEqual([
+      { path: "/side/notes.txt", marked: true, body: "The file is not there." },
+    ]);
+  });
+
+  it("clears the line when the file is on disk again and the tab has no draft", () => {
+    let open = openTextTab([], "work.md", "/side/notes.txt", "side");
+    open = openTextTab(open, "work.md", "src/app.py", "served");
+    const missing = fileReturned(["/side/notes.txt", "src/app.py"], "/side/notes.txt");
+
+    expect(drawnTextTabs(open, "work.md", missing, new Map())).toEqual([
+      { path: "/side/notes.txt", marked: false },
+      { path: "src/app.py", marked: true, body: "The file is not there." },
+    ]);
+  });
+
+  it("does not open a marked tab when the deleted Notebook was not a text tab", () => {
+    const open = openTextTab([], "work.md", "src/app.py", "served");
+    const deleted = fileDeleted(open, [], "work.md");
+
+    expect(deleted.open).toEqual(open);
+    expect(deleted.missing).toEqual([]);
+    expect(drawnTextTabs(deleted.open, "work.md", deleted.missing, new Map())).toEqual([
+      { path: "src/app.py", marked: false },
+    ]);
   });
 });
 

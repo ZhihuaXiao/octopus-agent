@@ -7474,3 +7474,13 @@ html[data-theme="cybernetic"] .danger {
   border-color: var(--border-subtle) !important;
   background: var(--bg-surface) !important;
 }
+
+/* A text file that is not on disk: a red line through its title. */
+.subtab.missing,
+.subtab-wrap.missing .subtab,
+html[data-theme] .subtab.missing,
+html[data-theme] .subtab-wrap.missing .subtab {
+  text-decoration: line-through;
+  text-decoration-color: #dc2626;
+  color: #dc2626 !important;
+}

@@ -549,7 +549,7 @@ async function serveText(
   }
 }
 
-/** Replaces a text file the notebook has open. The path and the new text are the body. */
+/** Writes a text file the page has open. A missing file is written back, creating only that file's parent directories. The path and the new text are the body. */
 async function saveText(
   served: Served,
   request: IncomingMessage,

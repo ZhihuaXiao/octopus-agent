@@ -3500,6 +3500,20 @@ describe("a Side Directory", () => {
     expect(await saved.json()).toEqual({ path: note });
     expect(await readFile(note, "utf8")).toBe("after\n");
 
+    const nested = join(side, "gone", "nested", "note.txt");
+    await mkdir(dirname(nested), { recursive: true });
+    await writeFile(nested, "before\n", "utf8");
+    await rm(join(side, "gone"), { recursive: true });
+    const writtenBack = await post(server, "/api/text", { path: nested, text: "kept\n" });
+    expect(writtenBack.status).toBe(200);
+    expect(await writtenBack.json()).toEqual({ path: nested });
+    expect(await readFile(nested, "utf8")).toBe("kept\n");
+    expect((await readdir(side)).sort()).toEqual(["gone", "note.txt"]);
+    expect(await readdir(join(side, "gone"))).toEqual(["nested"]);
+    expect(
+      JSON.parse(await readFile(join(server.directory, ".octo", "side-directories.json"), "utf8")),
+    ).toEqual([side]);
+
     expect((await get(server, `/api/text?path=${encodeURIComponent(other)}`)).status).toBe(400);
     expect((await post(server, "/api/text", { path: other, text: "changed\n" })).status).toBe(400);
     expect(await readFile(other, "utf8")).toBe("leave\n");
@@ -4443,9 +4457,10 @@ describe("text files", () => {
     expect(notebook.status).toBe(200);
     expect((await stateOf(server, session.id)).cells[0]?.body).toBe("Say goodbye.\n");
 
-    expect((await post(server, "/api/text", { path: "missing.txt", text: "x\n" })).status).toBe(
-      404,
-    );
+    const restored = await post(server, "/api/text", { path: "missing.txt", text: "x\n" });
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({ path: "missing.txt" });
+    expect(await readFile(join(server.directory, "missing.txt"), "utf8")).toBe("x\n");
     expect((await post(server, "/api/text", { path: "note.txt" })).status).toBe(400);
     expect((await post(server, "/api/text", { path: "../note.txt", text: "x\n" })).status).toBe(
       400,

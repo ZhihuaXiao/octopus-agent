@@ -66,6 +66,154 @@ export function closeTextTab(open, notebook, path) {
   );
 }
 
+/** The body shown when a file is not on disk. */
+const FILE_NOT_THERE = "The file is not there.";
+
+/**
+ * One text tab as the page draws it. `marked` is a red line through the title.
+ * `body` is what to show instead of the file. `draft` is unsaved text that stays.
+ * @typedef {{ path: string, marked: boolean, body?: string, draft?: string }} DrawnTextTab
+ */
+
+/**
+ * An open text file was deleted. The tab stays open. The path is missing, so
+ * its title carries a red line. A path that is not an open text tab is left
+ * alone, including the Notebook that is the open session.
+ * @param {readonly TextTab[]} open
+ * @param {readonly string[]} missing
+ * @param {string} path
+ * @returns {{ open: readonly TextTab[], missing: readonly string[] }}
+ */
+export function fileDeleted(open, missing, path) {
+  if (!open.some((tab) => tab.path === path)) return { open, missing };
+  if (missing.includes(path)) return { open, missing };
+  return { open, missing: [...missing, path] };
+}
+
+/**
+ * Whether `path` is `directory` or a file inside it. A neighbouring directory
+ * that only shares a prefix is not inside.
+ * @param {string} directory
+ * @param {string} path
+ * @returns {boolean}
+ */
+function pathInside(directory, path) {
+  const root = directory.endsWith("/") ? directory.slice(0, -1) : directory;
+  return path === root || path.startsWith(`${root}/`);
+}
+
+/**
+ * Side Directory folders that are gone. An open file inside one is missing,
+ * and draws the same red line as a file that was deleted. A directory the
+ * user removed is not named here, so those tabs stay unmarked.
+ * @param {readonly TextTab[]} open
+ * @param {readonly string[]} missing
+ * @param {readonly string[]} directories
+ * @returns {readonly string[]}
+ */
+export function sideDirectoriesGone(open, missing, directories) {
+  /** @type {string[]} */
+  const extra = [];
+  for (const tab of open) {
+    if (missing.includes(tab.path) || extra.includes(tab.path)) continue;
+    if (directories.some((directory) => pathInside(directory, tab.path))) extra.push(tab.path);
+  }
+  return extra.length === 0 ? missing : [...missing, ...extra];
+}
+
+/**
+ * The text tabs to draw for the Notebook on show. A missing file stays open.
+ * Its title is marked. With no draft, its body says the file is not there.
+ * @param {readonly TextTab[]} open
+ * @param {string | undefined} notebook
+ * @param {readonly string[]} missing
+ * @param {ReadonlyMap<string, string>} drafts
+ * @returns {readonly DrawnTextTab[]}
+ */
+export function drawnTextTabs(open, notebook, missing, drafts) {
+  const gone = new Set(missing);
+  return textTabsOnShow(open, notebook).map((path) => {
+    const marked = gone.has(path);
+    /** @type {DrawnTextTab} */
+    const drawn = { path, marked };
+    if (!marked) return drawn;
+    const draft = drafts.get(path);
+    if (draft !== undefined) drawn.draft = draft;
+    drawn.body = FILE_NOT_THERE;
+    return drawn;
+  });
+}
+
+/**
+ * Directories that contain `file`, outermost first. The file itself is not
+ * one of them. A file sitting in the directory root has none.
+ * @param {string} file
+ * @returns {readonly string[]}
+ */
+function parentDirectories(file) {
+  const parts = file.split("/");
+  parts.pop();
+  /** @type {string[]} */
+  const parents = [];
+  const absolute = file.startsWith("/");
+  let acc = "";
+  for (const part of parts) {
+    if (part === "") continue;
+    acc = absolute ? `${acc}/${part}` : acc === "" ? part : `${acc}/${part}`;
+    parents.push(acc);
+  }
+  return parents;
+}
+
+/**
+ * What Save writes for one tab: the draft, and only the parent directories
+ * of that file. A Side Directory is not put back into the set.
+ * @typedef {{ path: string, text: string, parents: readonly string[] }} TextTabWrite
+ */
+
+/**
+ * The file at `path` is on disk again. Its line clears. Another missing
+ * file stays marked. A draft, if the caller still holds one, is left alone.
+ * @param {readonly string[]} missing
+ * @param {string} path
+ * @returns {readonly string[]}
+ */
+export function fileReturned(missing, path) {
+  if (!missing.includes(path)) return missing;
+  return missing.filter((item) => item !== path);
+}
+
+/**
+ * Save of the tab `path`. A draft already held is written back to that path.
+ * The draft is no longer held, and the file is no longer missing. With no
+ * draft, nothing is written and the line stays until the file is on disk.
+ * @param {readonly TextTab[]} open
+ * @param {string | undefined} notebook
+ * @param {readonly string[]} missing
+ * @param {ReadonlyMap<string, string>} drafts
+ * @param {string} path
+ * @returns {{
+ *   open: readonly TextTab[],
+ *   missing: readonly string[],
+ *   drafts: ReadonlyMap<string, string>,
+ *   write?: TextTabWrite,
+ * }}
+ */
+export function saveTextTab(open, notebook, missing, drafts, path) {
+  const draft = drafts.get(path);
+  if (draft === undefined || !textTabsOnShow(open, notebook).includes(path)) {
+    return { open, missing, drafts };
+  }
+  const nextDrafts = new Map(drafts);
+  nextDrafts.delete(path);
+  return {
+    open,
+    missing: missing.filter((item) => item !== path),
+    drafts: nextDrafts,
+    write: { path, text: draft, parents: parentDirectories(path) },
+  };
+}
+
 /**
  * The open tabs after the file at `from` is renamed to `to`. One real path
  * stays one tab.

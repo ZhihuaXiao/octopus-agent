@@ -1,7 +1,17 @@
 // @ts-check
 import { diffHunks, diffLines } from "./diff.js";
 import { adoptSnapshot, applyToolCall } from "./session-view.js";
-import { closeTextTab, openTextTab, renameTextTab, textTabsOnShow } from "./text-tabs.js";
+import {
+  closeTextTab,
+  drawnTextTabs,
+  fileDeleted,
+  fileReturned,
+  openTextTab,
+  renameTextTab,
+  saveTextTab,
+  sideDirectoriesGone,
+  textTabsOnShow,
+} from "./text-tabs.js";
 import {
   closeProbePopup,
   noteProbePopupClosed,
@@ -1068,8 +1078,10 @@ async function exportTreeBundle(path) {
 }
 
 /**
- * Removes the file at `path`, after a confirmation. An open notebook is left,
- * and a subtab of the file is closed. A notebook that is running is refused.
+ * Removes the file at `path`, after a confirmation. An open text tab stays,
+ * with a red line through its title, in the Served Directory and in a Side
+ * Directory. The Notebook that is the open session is left as before.
+ * A notebook that is running is refused.
  * @param {string} path
  */
 async function deleteTreeFile(path) {
@@ -1084,12 +1096,18 @@ async function deleteTreeFile(path) {
     if (!response.ok) {
       throw new Error((await response.text()).trim() || `The server answered ${response.status}`);
     }
-    if (shownTextTabs().includes(path)) closeText(path);
-    if (opened) location.hash = "";
-    else {
+    if (opened) {
+      if (shownTextTabs().includes(path)) closeText(path);
+      location.hash = "";
+    } else {
+      const wasOpen = shownTextTabs().includes(path);
+      const kept = fileDeleted(openTextTabs, missingTextPaths, path);
+      openTextTabs = kept.open;
+      missingTextPaths = [...kept.missing];
       const listedAgain = await refreshTree();
       if (!element("list").hidden) await refreshOpenList();
       if (listedAgain) status.textContent = `Deleted ${name}.`;
+      if (wasOpen) redrawTextTabs();
     }
   } catch (cause) {
     status.textContent = `Could not delete: ${describe(cause)}`;
@@ -1112,6 +1130,7 @@ function drawTree(found) {
   element("side-directories").replaceChildren(...(found.sides ?? []).map(renderSide));
   const empty = found.entries.length === 0 && (found.sides ?? []).length === 0;
   element("tree-status").textContent = empty ? "This folder is empty." : "";
+  if (syncMissingTextTabs(found)) redrawTextTabs();
 }
 
 /**
@@ -1170,6 +1189,7 @@ async function removeSideDirectory(directory) {
     if (!response.ok) {
       throw new Error((await response.text()).trim() || `The server answered ${response.status}`);
     }
+    removedSideDirectories.add(directory);
     const listedAgain = await refreshTree();
     if (listedAgain) status.textContent = `Removed ${leaf}.`;
   } catch (cause) {
@@ -1667,9 +1687,86 @@ let view = "author";
  */
 let openTextTabs = [];
 
+/** Real paths that are not on disk. Their tabs stay open with a red line. */
+/** @type {string[]} */
+let missingTextPaths = [];
+
+/**
+ * Side Directories the last listing showed, so a folder that disappears can
+ * mark the open files inside it.
+ * @type {string[]}
+ */
+let listedSideDirectories = [];
+
+/**
+ * Side Directories the user removed. A folder that leaves the listing because
+ * it was removed is still on disk, so its tabs stay unmarked.
+ * @type {Set<string>}
+ */
+const removedSideDirectories = new Set();
+
+/** The text tabs to draw, including which titles carry a red line. */
+function drawnTabs() {
+  return drawnTextTabs(openTextTabs, watching?.state.notebook, missingTextPaths, fileDrafts);
+}
+
 /** Real paths of the text tabs to draw for the Notebook on show. */
 function shownTextTabs() {
-  return textTabsOnShow(openTextTabs, watching?.state.notebook);
+  return drawnTabs().map((tab) => tab.path);
+}
+
+/**
+ * Paths of files in a listing.
+ * @param {TreeNode[]} nodes
+ * @param {Set<string>} into
+ */
+function collectTreePaths(nodes, into) {
+  for (const node of nodes) {
+    if (node.kind === "directory") collectTreePaths(node.children, into);
+    else into.add(node.path);
+  }
+}
+
+/**
+ * A Side Directory whose folder disappeared marks the open files inside it.
+ * A file the listing shows again is no longer missing. Removing a Side
+ * Directory does not mark its tabs.
+ * @param {FileTree} found
+ * @returns {boolean}
+ */
+function syncMissingTextTabs(found) {
+  const current = (found.sides ?? []).map((side) => side.directory);
+  for (const directory of current) removedSideDirectories.delete(directory);
+  const gone = listedSideDirectories.filter(
+    (directory) => !current.includes(directory) && !removedSideDirectories.has(directory),
+  );
+  listedSideDirectories = current;
+  /** @type {Set<string>} */
+  const present = new Set();
+  collectTreePaths(found.entries, present);
+  for (const side of found.sides ?? []) {
+    if ("entries" in side) collectTreePaths(side.entries, present);
+  }
+  let missing = sideDirectoriesGone(openTextTabs, missingTextPaths, gone);
+  for (const path of [...missing]) {
+    if (present.has(path)) missing = fileReturned(missing, path);
+  }
+  const changed =
+    missing.length !== missingTextPaths.length ||
+    missing.some((path, index) => path !== missingTextPaths[index]);
+  missingTextPaths = [...missing];
+  return changed;
+}
+
+/** Draws the open text tabs again after a file goes missing or comes back. */
+function redrawTextTabs() {
+  if (element("session").hidden) return;
+  if (watching === undefined) {
+    renderSubtabs();
+    if (openPane !== "notebook" && shownTextTabs().includes(openPane)) void showFile(openPane);
+    return;
+  }
+  renderSession();
 }
 
 /** The subtab on show: "notebook", or the path of a text file. */
@@ -4849,13 +4946,16 @@ function renderSubtabs() {
     });
     tabs.push(notebookTab);
   }
-  for (const path of shownTextTabs()) {
+  for (const tab of drawnTabs()) {
+    const path = tab.path;
     const wrap = make("span", "subtab-wrap");
     wrap.setAttribute("role", "tab");
     const pending = reviewsOf().some((review) => review.path === path);
     if (pending) wrap.classList.add("pending");
+    if (tab.marked) wrap.classList.add("missing");
     if (openPane === path) wrap.setAttribute("aria-current", "page");
     const button = make("button", "subtab", path.split("/").pop() ?? path);
+    if (tab.marked) button.classList.add("missing");
     button.type = "button";
     button.title = path;
     button.addEventListener("click", () => openText(path));
@@ -5263,41 +5363,43 @@ async function saveFileEdit() {
   const path = openPane;
   const text = fileEditor().value;
   fileDrafts.set(path, text);
+  const plan = saveTextTab(
+    openTextTabs,
+    watching?.state.notebook,
+    missingTextPaths,
+    fileDrafts,
+    path,
+  );
+  if (plan.write === undefined) return;
   const status = element("file-status");
   status.textContent = "Saving…";
   try {
-    await post("/api/text", { path, text });
-    if (openPane !== path) {
-      fileDrafts.delete(path);
-      return;
-    }
-    fileSource = text;
-    fileDrafts.delete(path);
+    await post("/api/text", { path: plan.write.path, text: plan.write.text });
+    fileDrafts.clear();
+    for (const [key, value] of plan.drafts) fileDrafts.set(key, value);
+    missingTextPaths = [...plan.missing];
+    openTextTabs = plan.open;
+    if (openPane !== path) return;
+    fileSource = plan.write.text;
     status.textContent = "";
     void showFile(path);
+    void refreshTree();
   } catch (cause) {
     if (openPane === path) status.textContent = `Could not save: ${describe(cause)}`;
   }
 }
 
 /**
- * Draws the text file `path`, and Accept and Reject when a Run left it under review.
- * An edit in progress is left as the reader has it.
+ * The body of a tab whose file is not on disk. The words come from the tab module.
  * @param {string} path
+ * @param {string} message
  */
-async function showFile(path) {
-  if (fileDrafts.has(path)) {
-    presentFileEditor(path);
-    if (editFileOnOpen === path) {
-      editFileOnOpen = undefined;
-      fileEditor().focus();
-    }
-    return;
-  }
-  const load = ++fileLoad;
-  const status = element("file-status");
+function showMissingFile(path, message) {
   showFileName(path);
-  element("file-body").hidden = false;
+  const body = element("file-body");
+  body.hidden = false;
+  body.classList.remove("diff");
+  body.textContent = message;
   element("file-editor").hidden = true;
   element("file-edit").hidden = true;
   element("file-wrap").hidden = true;
@@ -5305,29 +5407,90 @@ async function showFile(path) {
   element("file-cancel-edit").hidden = true;
   element("file-preview-markdown").hidden = true;
   element("file-preview-html").hidden = true;
-  const review = reviewsOf().find((item) => item.path === path);
-  element("file-kind").textContent =
-    review === undefined ? textLabel(path) : review.kind === "created" ? "New file" : "Modified";
-  element("file-accept").hidden = review === undefined || watching === undefined;
-  element("file-reject").hidden = review === undefined || watching === undefined;
-  element("file-accept").textContent = review?.kind === "modified" ? "Accept All" : "Accept";
-  element("file-reject").textContent = review?.kind === "modified" ? "Reject All" : "Reject";
+  element("file-accept").hidden = true;
+  element("file-reject").hidden = true;
+  element("file-kind").textContent = textLabel(path);
+  element("file-status").textContent = "";
   selectedDiffLines.clear();
   updateDiffSelectionControls();
-  status.textContent = "Loading…";
+}
+
+/**
+ * Draws the text file `path`, and Accept and Reject when a Run left it under review.
+ * An edit in progress is left as the reader has it. A file that is not on disk
+ * shows the tab module's body instead of stale contents.
+ * @param {string} path
+ */
+async function showFile(path) {
+  if (fileDrafts.has(path)) {
+    presentFileEditor(path);
+    const drawn = drawnTabs().find((tab) => tab.path === path);
+    if (drawn?.marked && drawn.body !== undefined) element("file-status").textContent = drawn.body;
+    if (editFileOnOpen === path) {
+      editFileOnOpen = undefined;
+      fileEditor().focus();
+    }
+    return;
+  }
+  const marked = drawnTabs().find((tab) => tab.path === path);
+  if (marked?.marked === true && marked.body !== undefined) showMissingFile(path, marked.body);
+  const load = ++fileLoad;
+  const status = element("file-status");
+  const review = reviewsOf().find((item) => item.path === path);
+  const showingMissing = marked?.marked === true && marked.body !== undefined;
+  if (!showingMissing) {
+    showFileName(path);
+    element("file-body").hidden = false;
+    element("file-editor").hidden = true;
+    element("file-edit").hidden = true;
+    element("file-wrap").hidden = true;
+    element("file-save").hidden = true;
+    element("file-cancel-edit").hidden = true;
+    element("file-preview-markdown").hidden = true;
+    element("file-preview-html").hidden = true;
+    element("file-kind").textContent =
+      review === undefined ? textLabel(path) : review.kind === "created" ? "New file" : "Modified";
+    element("file-accept").hidden = review === undefined || watching === undefined;
+    element("file-reject").hidden = review === undefined || watching === undefined;
+    element("file-accept").textContent = review?.kind === "modified" ? "Accept All" : "Accept";
+    element("file-reject").textContent = review?.kind === "modified" ? "Reject All" : "Reject";
+    selectedDiffLines.clear();
+    updateDiffSelectionControls();
+    status.textContent = "Loading…";
+  }
   try {
     const response = await request(`/api/text?${new URLSearchParams({ path })}`);
     if (load !== fileLoad || openPane !== path || fileDrafts.has(path)) return;
     if (!response.ok) {
       if (editFileOnOpen === path) editFileOnOpen = undefined;
+      if (response.status === 404) {
+        const kept = fileDeleted(openTextTabs, missingTextPaths, path);
+        if (kept.missing !== missingTextPaths) {
+          openTextTabs = kept.open;
+          missingTextPaths = [...kept.missing];
+          renderSubtabs();
+        }
+        const again = drawnTextTabs(
+          openTextTabs,
+          watching?.state.notebook,
+          missingTextPaths,
+          fileDrafts,
+        ).find((tab) => tab.path === path);
+        showMissingFile(path, again?.body ?? "The file is not there.");
+        return;
+      }
       element("file-body").replaceChildren();
       element("file-edit").hidden = true;
-      status.textContent =
-        response.status === 404 ? "This file is not there." : (await response.text()).trim();
+      status.textContent = (await response.text()).trim();
       return;
     }
     const body = /** @type {{ path: string, text: string }} */ (await response.json());
     if (load !== fileLoad || openPane !== path || fileDrafts.has(path)) return;
+    const returned = fileReturned(missingTextPaths, path);
+    if (returned !== missingTextPaths) {
+      missingTextPaths = [...returned];
+      renderSubtabs();
+    }
     fileSource = body.text;
     status.textContent = "";
     if (editFileOnOpen === path) {

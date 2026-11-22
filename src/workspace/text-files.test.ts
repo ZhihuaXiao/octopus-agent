@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -131,7 +131,19 @@ describe("text files", () => {
     ]);
   });
 
-  it("replaces a text file, and refuses a link, a missing file, or a file that is not text", async () => {
+  it("writes a missing text file back and creates only that file's parent directories", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "octo-text-"));
+    expect(await writeTextFile(directory, "gone/nested/note.txt", "back\n")).toEqual({
+      kind: "saved",
+      path: "gone/nested/note.txt",
+    });
+    expect(await readFile(join(directory, "gone/nested/note.txt"), "utf8")).toBe("back\n");
+    expect(await readdir(directory)).toEqual(["gone"]);
+    expect(await readdir(join(directory, "gone"))).toEqual(["nested"]);
+    expect(await readdir(join(directory, "gone/nested"))).toEqual(["note.txt"]);
+  });
+
+  it("replaces a text file, writes one that is missing, and refuses a link or a file that is not text", async () => {
     const directory = await mkdtemp(join(tmpdir(), "octo-text-"));
     await writeFile(join(directory, "note.txt"), "before\n", "utf8");
     await symlink(join(directory, "note.txt"), join(directory, "linked.txt"));
@@ -145,7 +157,15 @@ describe("text files", () => {
       path: "note.txt",
       text: "after\n",
     });
-    expect(await writeTextFile(directory, "missing.txt", "x\n")).toEqual({ kind: "absent" });
+    expect(await writeTextFile(directory, "missing.txt", "x\n")).toEqual({
+      kind: "saved",
+      path: "missing.txt",
+    });
+    expect(await readTextFile(directory, "missing.txt")).toEqual({
+      kind: "text",
+      path: "missing.txt",
+      text: "x\n",
+    });
     expect(await writeTextFile(directory, "linked.txt", "x\n")).toEqual({ kind: "absent" });
     expect(await writeTextFile(directory, "note.png", "x\n")).toEqual({ kind: "invalid" });
     expect(await writeTextFile(directory, "../note.txt", "x\n")).toEqual({ kind: "invalid" });

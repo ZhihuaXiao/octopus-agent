@@ -171,9 +171,11 @@ export type WrittenText =
   | { readonly kind: "too-large" };
 
 /**
- * Replaces the text file `name` with `text`. The file must already be there,
- * and be a real file rather than a link: this is an edit of one the notebook
- * opened, not a way to create a file or to write somewhere else.
+ * Writes the text file `name`. A file that is already there is replaced.
+ * A file that is not there is written back, and missing parent directories
+ * of that file are created. No other directory is created. A link is left
+ * alone: this does not write through it, and it does not put a Side
+ * Directory back into the set.
  */
 export async function writeTextFile(
   directory: string,
@@ -190,8 +192,11 @@ export async function writeTextFile(
     info = await lstat(file);
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
-    throw cause;
+    if (code === "ENOTDIR") return { kind: "absent" };
+    if (code !== "ENOENT") throw cause;
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text, "utf8");
+    return { kind: "saved", path };
   }
   if (!info.isFile()) return { kind: "absent" };
 
