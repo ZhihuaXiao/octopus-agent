@@ -528,12 +528,17 @@ async function omitted(path: string, omit: string | undefined): Promise<boolean>
   }
 }
 
-async function readTree(directory: string, root: string, omit?: string): Promise<TreeEntry[]> {
+async function readTree(
+  directory: string,
+  root: string,
+  skipped: (name: string) => boolean = isSkipped,
+  omit?: string,
+): Promise<TreeEntry[]> {
   const dirents = await readdir(directory, { withFileTypes: true }).catch(() => []);
   const entries: TreeEntry[] = [];
 
   for (const dirent of dirents) {
-    if (isSkipped(dirent.name)) continue;
+    if (skipped(dirent.name)) continue;
     const path = join(directory, dirent.name);
     // A symbolic link is not walked, so it cannot stand in for a directory left out.
     if (omit !== undefined && (dirent.isSymbolicLink() || (await omitted(path, omit)))) continue;
@@ -543,7 +548,7 @@ async function readTree(directory: string, root: string, omit?: string): Promise
         kind: "directory",
         name: dirent.name,
         path: relativePath,
-        children: await readTree(path, root, omit),
+        children: await readTree(path, root, skipped, omit),
       });
     } else if (dirent.isFile()) {
       const notebook =
@@ -989,11 +994,17 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 }
 
 export const listNotebooks = (directory: string) => createWorkspace({ directory }).listNotebooks();
-/** The directory as the sidebar lists it. `omit`, when named, is left out, and so is everything inside it. */
-export async function listTree(directory: string, omit?: string): Promise<TreeEntry[]> {
+export const listTree = (directory: string) => createWorkspace({ directory }).listTree();
+
+/**
+ * The folder tree of a Side Directory. It keeps `node_modules` and names that
+ * start with `.`, and lists what is inside them. `omit`, when named, is left
+ * out, and so is everything inside it.
+ */
+export async function listSideTree(directory: string, omit?: string): Promise<TreeEntry[]> {
   const root = resolve(directory);
   const leftOut = omit === undefined ? undefined : await realpath(omit);
-  return readTree(root, root, leftOut);
+  return readTree(root, root, () => false, leftOut);
 }
 export const copyNotebook = (directory: string, from: string, to: string) =>
   createWorkspace({ directory }).copyNotebook(from, to);

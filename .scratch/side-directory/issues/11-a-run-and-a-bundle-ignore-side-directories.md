@@ -4,9 +4,9 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Editing a file in a Side Directory does not create a Workspace Review for it
-- [ ] A Run does not gain a Side Directory as somewhere a Cell may write
-- [ ] Exporting a bundle does not include the Side Directory set
-- [ ] The set is stored in the Served Directory's `.octo`, so copying that folder copies the set
+- [x] Editing a file in a Side Directory does not create a Workspace Review for it
+- [x] A Run does not gain a Side Directory as somewhere a Cell may write
+- [x] Exporting a bundle does not include the Side Directory set
+- [x] The set is stored in the Served Directory's `.octo`, so copying that folder copies the set
