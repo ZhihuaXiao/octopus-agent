@@ -77,6 +77,7 @@ import {
   createNotebook,
   fileWithin,
   listNotebooks,
+  listSideTree,
   listTree,
   LONGEST_UPLOAD,
   readWorkspaceFile,
@@ -437,7 +438,7 @@ async function serveTree(served: Served, response: ServerResponse): Promise<void
   for (const directory of directories) {
     const omitted = directories.filter((other) => within(directory, other));
     const entries = withoutSideDirectoriesInside(
-      entriesFrom(directory, await listTree(directory)),
+      entriesFrom(directory, await listSideTree(directory)),
       omitted,
     );
     sides.push({ directory, entries });

@@ -3376,6 +3376,78 @@ describe("a Side Directory", () => {
     });
   });
 
+  it("lists node_modules and names that start with a dot, and lists what is inside them", async () => {
+    const server = await serve({
+      "inside.txt": "in\n",
+      "node_modules/pkg/index.js": "module.exports = {}\n",
+      ".hidden/secret.txt": "hidden\n",
+      ".env": "TOKEN=1\n",
+    });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    await mkdir(join(side, "node_modules", ".bin"), { recursive: true });
+    await mkdir(join(side, "node_modules", "pkg"), { recursive: true });
+    await mkdir(join(side, ".hidden"), { recursive: true });
+    await writeFile(join(side, "node_modules", ".bin", "tool.js"), "bin\n", "utf8");
+    await writeFile(join(side, "node_modules", "pkg", "index.js"), "module.exports = {}\n", "utf8");
+    await writeFile(join(side, ".hidden", "secret.txt"), "secret\n", "utf8");
+    await writeFile(join(side, ".env"), "SIDE=1\n", "utf8");
+    await writeFile(join(side, "note.txt"), "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: side,
+          entries: [
+            {
+              kind: "directory",
+              name: ".hidden",
+              path: join(side, ".hidden"),
+              children: [
+                { kind: "text", name: "secret.txt", path: join(side, ".hidden", "secret.txt") },
+              ],
+            },
+            {
+              kind: "directory",
+              name: "node_modules",
+              path: join(side, "node_modules"),
+              children: [
+                {
+                  kind: "directory",
+                  name: ".bin",
+                  path: join(side, "node_modules", ".bin"),
+                  children: [
+                    {
+                      kind: "text",
+                      name: "tool.js",
+                      path: join(side, "node_modules", ".bin", "tool.js"),
+                    },
+                  ],
+                },
+                {
+                  kind: "directory",
+                  name: "pkg",
+                  path: join(side, "node_modules", "pkg"),
+                  children: [
+                    {
+                      kind: "text",
+                      name: "index.js",
+                      path: join(side, "node_modules", "pkg", "index.js"),
+                    },
+                  ],
+                },
+              ],
+            },
+            { kind: "file", name: ".env", path: join(side, ".env") },
+            { kind: "text", name: "note.txt", path: join(side, "note.txt") },
+          ],
+        },
+      ],
+    });
+  });
+
   it("is still there after the server restarts, and a second request sees it", async () => {
     const server = await serve({ "inside.txt": "in\n" });
     const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
