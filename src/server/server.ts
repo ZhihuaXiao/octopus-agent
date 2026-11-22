@@ -77,6 +77,7 @@ import {
   createNotebook,
   fileWithin,
   listNotebooks,
+  listSideTree,
   listTree,
   LONGEST_UPLOAD,
   readWorkspaceFile,
@@ -196,7 +197,7 @@ const DISCONNECT_ROUTE = "/api/disconnect";
 const NOTEBOOKS_ROUTE = "/api/notebooks";
 /** The served directory as folders and files, for the sidebar. */
 const TREE_ROUTE = "/api/tree";
-/** A Side Directory named for the Served Directory, listed after it. */
+/** Names a Side Directory for this Served Directory, or forgets one. */
 const SIDE_DIRECTORIES_ROUTE = "/api/side-directories";
 /** One text file under the served directory, for a subtab to show. */
 const TEXT_ROUTE = "/api/text";
@@ -405,11 +406,42 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
   });
 }
 
-/** The Served Directory, then each Side Directory, so the sidebar can draw both. */
+/**
+ * A wider Side Directory leaves out any other Side Directory inside it, so
+ * the same files are not listed twice. The narrower one keeps its own listing.
+ */
+function withoutSideDirectoriesInside(
+  entries: readonly TreeEntry[],
+  omitted: readonly string[],
+): TreeEntry[] {
+  const kept: TreeEntry[] = [];
+  for (const entry of entries) {
+    if (omitted.some((directory) => entry.path === directory || within(directory, entry.path))) {
+      continue;
+    }
+    kept.push(
+      entry.kind === "directory"
+        ? { ...entry, children: withoutSideDirectoriesInside(entry.children, omitted) }
+        : entry,
+    );
+  }
+  return kept;
+}
+
+/**
+ * The Served Directory, then each Side Directory, so the sidebar can draw both.
+ * A Side Directory inside another is left out of the wider listing.
+ */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
+  const directories = served.sides.list();
   const sides = [];
-  for (const directory of served.sides.list()) {
-    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+  for (const directory of directories) {
+    const omitted = directories.filter((other) => within(directory, other));
+    const entries = withoutSideDirectoriesInside(
+      entriesFrom(directory, await listSideTree(directory)),
+      omitted,
+    );
+    sides.push({ directory, entries });
   }
   json(response, 200, {
     directory: served.directory,
@@ -439,6 +471,35 @@ async function addSideDirectory(
       return;
     case "refused":
       reply(response, added.status, `${added.problem}\n`);
+      return;
+  }
+}
+
+/**
+ * Forgets a Side Directory. The files stay on disk, and the path is no longer
+ * one this server will list or open.
+ */
+async function removeSideDirectory(
+  served: Served,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const body = await readJson(request);
+  if (!isRecord(body) || !hasKeys(body, ["path"]) || typeof body.path !== "string") {
+    reply(response, 400, "The request must name a directory, as JSON.\n");
+    return;
+  }
+  const removed = await served.sides.remove(body.path);
+  switch (removed.kind) {
+    case "removed":
+      response.writeHead(204);
+      response.end();
+      return;
+    case "absent":
+      reply(response, 404, "That directory is not a Side Directory.\n");
+      return;
+    case "refused":
+      reply(response, removed.status, `${removed.problem}\n`);
       return;
   }
 }
@@ -529,10 +590,10 @@ async function serveWorkspaceFile(
     return;
   }
   if (WRITES.includes(request.method ?? "")) {
-    await uploadWorkspaceFile(served.directory, name, request, response);
+    await uploadWorkspaceFile(served, name, request, response);
     return;
   }
-  await downloadWorkspaceFile(served.directory, name, response);
+  await downloadWorkspaceFile(served, name, response);
 }
 
 /**
@@ -565,11 +626,12 @@ async function deleteWorkspaceFile(
 
 /** The file `name` names, offered for download under its own name. */
 async function downloadWorkspaceFile(
-  directory: string,
+  served: Served,
   name: string,
   response: ServerResponse,
 ): Promise<void> {
-  const read = await readWorkspaceFile(directory, name);
+  const placed = await served.sides.readFile(name);
+  const read = placed.kind === "outside" ? await readWorkspaceFile(served.directory, name) : placed;
   switch (read.kind) {
     case "invalid":
       reply(response, 400, "That is not a file under this directory.\n");
@@ -588,9 +650,9 @@ async function downloadWorkspaceFile(
   }
 }
 
-/** Writes the body to `name`, when that name is a file the column could list. */
+/** Writes the body to `name`, when that name is a file a column could list. */
 async function uploadWorkspaceFile(
-  directory: string,
+  served: Served,
   name: string,
   request: IncomingMessage,
   response: ServerResponse,
@@ -600,7 +662,9 @@ async function uploadWorkspaceFile(
     reply(response, 413, "That file is too large to upload here.\n");
     return;
   }
-  const stored = await storeWorkspaceFile(directory, name, bytes);
+  const placed = await served.sides.storeFile(name, bytes);
+  const stored =
+    placed.kind === "outside" ? await storeWorkspaceFile(served.directory, name, bytes) : placed;
   switch (stored.kind) {
     case "saved":
       json(response, 201, { path: stored.path });
@@ -964,7 +1028,9 @@ async function renameOther(
     return;
   }
 
-  const renamed = await served.sessions.renameFile(body.from, body.to);
+  const placed = await served.sides.renameFile(body.from, body.to);
+  const renamed =
+    placed.kind === "outside" ? await served.sessions.renameFile(body.from, body.to) : placed;
   switch (renamed.kind) {
     case "absent":
       notFound(response);
@@ -2272,7 +2338,9 @@ async function handle(
     return;
   }
   if (pathname === SIDE_DIRECTORIES_ROUTE) {
-    if (permitted(WRITES, request, response)) await addSideDirectory(served, request, response);
+    if (!permitted([...WRITES, "DELETE"], request, response)) return;
+    if (request.method === "DELETE") await removeSideDirectory(served, request, response);
+    else await addSideDirectory(served, request, response);
     return;
   }
   if (pathname === TREE_ROUTE) {

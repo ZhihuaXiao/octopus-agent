@@ -4,10 +4,10 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A file in a Side Directory can be renamed
-- [ ] A file can be uploaded into a Side Directory, and dropped onto one of its folders
-- [ ] A text file in a Side Directory can be downloaded
-- [ ] A Markdown or HTML file in a Side Directory can be previewed
-- [ ] A path outside the Served Directory and every Side Directory is refused
+- [x] A file in a Side Directory can be renamed
+- [x] A file can be uploaded into a Side Directory, and dropped onto one of its folders
+- [x] A text file in a Side Directory can be downloaded
+- [x] A Markdown or HTML file in a Side Directory can be previewed
+- [x] A path outside the Served Directory and every Side Directory is refused

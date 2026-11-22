@@ -4,8 +4,8 @@
 
 **Blocked by:** 01 — Add a Side Directory and edit a text file
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A Side Directory lists `node_modules` and names that start with `.`
-- [ ] Expanding either lists what is inside
-- [ ] The Served Directory's listing still leaves those names out
+- [x] A Side Directory lists `node_modules` and names that start with `.`
+- [x] Expanding either lists what is inside
+- [x] The Served Directory's listing still leaves those names out
