@@ -3511,6 +3511,45 @@ describe("a Side Directory", () => {
       ],
     });
   });
+
+  it("leaves a Side Directory inside it out of the outer listing and keeps the inner listing", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const outer = await realpath(await mkdtemp(join(tmpdir(), "octo-outer-")));
+    await mkdir(join(outer, "papers"));
+    await writeFile(join(outer, "papers", "page.txt"), "page\n", "utf8");
+    await writeFile(join(outer, "note.txt"), "outer\n", "utf8");
+    await mkdir(join(outer, "inner"));
+    const inner = await realpath(join(outer, "inner"));
+    await writeFile(join(inner, "deep.txt"), "inner\n", "utf8");
+
+    expect((await post(server, "/api/side-directories", { path: outer })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: inner })).status).toBe(201);
+
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: outer,
+          entries: [
+            {
+              kind: "directory",
+              name: "papers",
+              path: join(outer, "papers"),
+              children: [
+                { kind: "text", name: "page.txt", path: join(outer, "papers", "page.txt") },
+              ],
+            },
+            { kind: "text", name: "note.txt", path: join(outer, "note.txt") },
+          ],
+        },
+        {
+          directory: inner,
+          entries: [{ kind: "text", name: "deep.txt", path: join(inner, "deep.txt") }],
+        },
+      ],
+    });
+  });
 });
 
 describe("text files", () => {

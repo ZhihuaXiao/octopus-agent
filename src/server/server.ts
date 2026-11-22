@@ -405,11 +405,42 @@ function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
   });
 }
 
-/** The Served Directory, then each Side Directory, so the sidebar can draw both. */
+/**
+ * A wider Side Directory leaves out any other Side Directory inside it, so
+ * the same files are not listed twice. The narrower one keeps its own listing.
+ */
+function withoutSideDirectoriesInside(
+  entries: readonly TreeEntry[],
+  omitted: readonly string[],
+): TreeEntry[] {
+  const kept: TreeEntry[] = [];
+  for (const entry of entries) {
+    if (omitted.some((directory) => entry.path === directory || within(directory, entry.path))) {
+      continue;
+    }
+    kept.push(
+      entry.kind === "directory"
+        ? { ...entry, children: withoutSideDirectoriesInside(entry.children, omitted) }
+        : entry,
+    );
+  }
+  return kept;
+}
+
+/**
+ * The Served Directory, then each Side Directory, so the sidebar can draw both.
+ * A Side Directory inside another is left out of the wider listing.
+ */
 async function serveTree(served: Served, response: ServerResponse): Promise<void> {
+  const directories = served.sides.list();
   const sides = [];
-  for (const directory of served.sides.list()) {
-    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+  for (const directory of directories) {
+    const omitted = directories.filter((other) => within(directory, other));
+    const entries = withoutSideDirectoriesInside(
+      entriesFrom(directory, await listTree(directory)),
+      omitted,
+    );
+    sides.push({ directory, entries });
   }
   json(response, 200, {
     directory: served.directory,
