@@ -463,6 +463,7 @@ interface CellView {
   toolCalls: { name: string; input: unknown; result?: string; isError?: boolean }[];
   parts?: {
     kind: string;
+    id?: string;
     text?: string;
     name?: string;
     input?: unknown;
@@ -1047,7 +1048,7 @@ interface Event {
   cells?: string[];
   cell?: string;
   text?: string;
-  call?: { name: string; input: unknown };
+  call?: { name: string; input: unknown; id?: string; result?: string; isError?: boolean };
   session?: NotebookSessionState;
   record?: {
     id?: string;
@@ -1131,6 +1132,30 @@ const run = async (server: RunningServer, id: string, body?: unknown) =>
   (await post(server, `/api/sessions/${id}/run`, body)).status;
 
 describe("running a notebook in its session", () => {
+  it("refuses the run when a directory in the workspace cannot be listed", async () => {
+    const agent = createScriptedAgent([{ text: "hi" }]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const sealed = join(server.directory, "sealed");
+    await mkdir(sealed);
+    await writeFile(join(sealed, "note.py"), "x = 1\n");
+    await chmod(sealed, 0o000);
+    try {
+      const session = await open(server, "hello.md");
+      const browser = await watch(server, session.id);
+      await run(server, session.id);
+      const which = await Promise.race([
+        browser.next("run-refused").then(() => "refused" as const),
+        browser.next("run-started").then(() => "started" as const),
+      ]);
+
+      expect(which).toBe("refused");
+      expect((await stateOf(server, session.id)).cells[0]?.status).toBe("idle");
+      await browser.close();
+    } finally {
+      await chmod(sealed, 0o755);
+    }
+  });
+
   it("tells a watching browser what it stands at, then streams the run as it happens", async () => {
     const agent = createScriptedAgent([{ text: "Hello, world" }]);
     const server = await serve({ "hello.md": hello }, agent);
@@ -1287,6 +1312,68 @@ describe("running a notebook in its session", () => {
     expect(state.cells[0]?.toolCalls).toEqual([
       { name: "bash", input: { command: "ls" }, result: "file.txt" },
     ]);
+    await browser.close();
+  });
+
+  it("updates a tool call when its result arrives, instead of recording a second call", async () => {
+    const agent = createScriptedAgent([
+      {
+        steps: [
+          { kind: "tool", call: { id: "read-1", name: "read", input: { path: "a.txt" } } },
+          {
+            kind: "tool",
+            call: { id: "read-1", name: "read", input: { path: "a.txt" }, result: "contents" },
+          },
+          { kind: "text", text: "Done" },
+        ],
+      },
+    ]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const session = await open(server, "hello.md");
+    const browser = await watch(server, session.id);
+
+    await run(server, session.id);
+    const started = await browser.next("cell-tool-call");
+    const finished = await browser.next("cell-tool-call");
+    await browser.next("run-ended");
+
+    expect(started.call).toEqual({ id: "read-1", name: "read", input: { path: "a.txt" } });
+    expect(finished.call).toEqual({
+      id: "read-1",
+      name: "read",
+      input: { path: "a.txt" },
+      result: "contents",
+    });
+    expect((await stateOf(server, session.id)).cells[0]?.parts).toEqual([
+      {
+        kind: "tool",
+        id: "read-1",
+        name: "read",
+        input: { path: "a.txt" },
+        result: "contents",
+      },
+      { kind: "text", text: "Done" },
+    ]);
+    await browser.close();
+  });
+
+  it("does not keep a file-sized tool result on the session", async () => {
+    const result = "z".repeat(50_000);
+    const agent = createScriptedAgent([
+      { hangs: true, toolCalls: [{ name: "read", input: { path: "a.txt" }, result }] },
+    ]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const session = await open(server, "hello.md");
+    const browser = await watch(server, session.id);
+
+    await run(server, session.id);
+    const reported = await browser.next("cell-tool-call");
+    const state = await stateOf(server, session.id);
+    const call = state.cells[0]?.toolCalls[0];
+
+    expect(reported.call?.result?.endsWith("\n…")).toBe(true);
+    expect(reported.call?.result?.length).toBeLessThan(result.length);
+    expect(call?.result?.length).toBeLessThan(result.length);
     await browser.close();
   });
 
@@ -2058,6 +2145,123 @@ describe("a server that restarts", () => {
       running: false,
       cells: [{ id: "greet", status: "interrupted", text: "", error: "Interrupted" }],
     });
+  });
+
+  it("tells a browser coming back the tool result the journal recorded, however long it is", async () => {
+    const recorded = "z".repeat(50_000);
+    const agent = createScriptedAgent([
+      { text: "Read", toolCalls: [{ name: "read", input: { path: "a.txt" }, result: "short" }] },
+    ]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const session = await open(server, "hello.md");
+    await run(server, session.id);
+    await settled(server, session.id);
+    await server.close();
+    running.splice(running.indexOf(server), 1);
+
+    const journal = join(server.directory, ".octo/journals", `${session.id}.jsonl`);
+    const lines = (await readFile(journal, "utf8")).split("\n").filter((line) => line !== "");
+    let sequence = 0;
+    const rewritten = lines.map((line) => {
+      const entry = JSON.parse(line) as {
+        type?: string;
+        sequence?: number;
+        call?: { result?: string };
+      };
+      if (entry.type === "cell-tool-call" && entry.call !== undefined) {
+        entry.call.result = recorded;
+        sequence = entry.sequence ?? 0;
+      }
+      return JSON.stringify(entry);
+    });
+    await writeFile(journal, `${rewritten.join("\n")}\n`);
+
+    const again = await startServer({
+      port: 0,
+      directory: server.directory,
+      agent: unusedAgent().create,
+    });
+    running.push(again);
+    const back = await watch(again, session.id, sequence - 1);
+    const heard = await back.next("cell-tool-call");
+
+    expect(heard.call?.result).toBe(recorded);
+    await back.close();
+  });
+
+  it("shows a browser that arrives fresh the tool result the journal recorded", async () => {
+    const recorded = "y".repeat(50_000);
+    const agent = createScriptedAgent([
+      { text: "Read", toolCalls: [{ name: "read", input: { path: "a.txt" }, result: "short" }] },
+    ]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const session = await open(server, "hello.md");
+    await run(server, session.id);
+    await settled(server, session.id);
+    await server.close();
+    running.splice(running.indexOf(server), 1);
+
+    const journal = join(server.directory, ".octo/journals", `${session.id}.jsonl`);
+    const lines = (await readFile(journal, "utf8")).split("\n").filter((line) => line !== "");
+    const rewritten = lines.map((line) => {
+      const entry = JSON.parse(line) as {
+        type?: string;
+        call?: { result?: string };
+        record?: { toolCalls?: { result?: string }[] };
+      };
+      if (entry.type === "cell-tool-call" && entry.call !== undefined) entry.call.result = recorded;
+      if (entry.type === "cell-ended") {
+        for (const call of entry.record?.toolCalls ?? []) call.result = recorded;
+      }
+      return JSON.stringify(entry);
+    });
+    await writeFile(journal, `${rewritten.join("\n")}\n`);
+
+    const again = await startServer({
+      port: 0,
+      directory: server.directory,
+      agent: unusedAgent().create,
+    });
+    running.push(again);
+    const browser = await watch(again, session.id);
+    const snapshot = await browser.next("notebook-session");
+    const cell = snapshot.session?.cells[0];
+
+    expect(cell?.toolCalls[0]?.result).toBe(recorded);
+    expect(cell?.parts?.find((part) => part.kind === "tool")?.result).toBe(recorded);
+    await browser.close();
+  });
+
+  it("shows a tool result from the run record when the session has no journal", async () => {
+    const recorded = "q".repeat(50_000);
+    const agent = createScriptedAgent([
+      { text: "Read", toolCalls: [{ name: "read", input: { path: "a.txt" }, result: "short" }] },
+    ]);
+    const server = await serve({ "hello.md": hello }, agent);
+    const session = await open(server, "hello.md");
+    await run(server, session.id);
+    const done = await settled(server, session.id);
+    const runId = done.cells[0]?.run;
+    await server.close();
+    running.splice(running.indexOf(server), 1);
+
+    await rm(join(server.directory, ".octo/journals", `${session.id}.jsonl`));
+    const recordFile = join(server.directory, ".octo/runs/hello", runId ?? "", "record.json");
+    const record = JSON.parse(await readFile(recordFile, "utf8")) as {
+      cells: { toolCalls?: { result?: string }[] }[];
+    };
+    for (const call of record.cells[0]?.toolCalls ?? []) call.result = recorded;
+    await writeFile(recordFile, JSON.stringify(record));
+
+    const again = await startServer({
+      port: 0,
+      directory: server.directory,
+      agent: unusedAgent().create,
+    });
+    running.push(again);
+    const opened = await open(again, "hello.md");
+
+    expect((await stateOf(again, opened.id)).cells[0]?.toolCalls[0]?.result).toBe(recorded);
   });
 
   it("tells a browser coming back after the restart what it missed, from where it left", async () => {

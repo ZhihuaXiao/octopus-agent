@@ -11,6 +11,7 @@ import {
   noUsage,
 } from "../agent/agent.js";
 import { checkEnvironment } from "../agent/environment.js";
+import { clipToolCall } from "../agent/tool-call.js";
 import { extractPromptImages } from "../agent/prompt-images.js";
 import { type Mode, resolveMode, userModesDirectory } from "../mode/mode.js";
 import {
@@ -159,6 +160,12 @@ export interface RunOptions {
    * a Notebook nobody reading it could predict.
    */
   userModesDirectory?: string;
+  /**
+   * Settles before the first Cell runs, and not before the agent is set up.
+   * A Notebook Session uses it to read the workspace baseline while pi is
+   * loading, without letting a Cell change a file the baseline has not read.
+   */
+  beforeCells?: Promise<void>;
 }
 
 /**
@@ -506,7 +513,10 @@ async function runCells(cleared: Cleared): Promise<RunRecord> {
       interrupt: cellStop.signal,
       onText: (text) => observe({ type: "cell-text", cell: cell.id, text }),
       onThinking: (thinking) => observe({ type: "cell-thinking", cell: cell.id, thinking }),
-      onToolCall: (call) => observe({ type: "cell-tool-call", cell: cell.id, call }),
+      // Clipped before it is journaled. The call the agent returns on the record
+      // is the one it made; this is the copy a browser is shown while it runs.
+      onToolCall: (call) =>
+        observe({ type: "cell-tool-call", cell: cell.id, call: clipToolCall(call) }),
     };
     try {
       if (cell.isolated) return await runIsolatedCell(cell, turn, cleared.isolate);
@@ -546,7 +556,13 @@ async function runCells(cleared: Cleared): Promise<RunRecord> {
     // only account there is of how far it got.
     const artifacts = await listArtifacts(path, id, cell.id);
     const recorded: CellRecord = { ...produced, artifacts, startedAt, endedAt };
-    observe({ type: "cell-ended", record: recorded });
+    observe({
+      type: "cell-ended",
+      record:
+        recorded.type === "prompt"
+          ? { ...recorded, toolCalls: recorded.toolCalls.map(clipToolCall) }
+          : recorded,
+    });
     return recorded;
   };
 
@@ -813,6 +829,11 @@ export async function runNotebook(path: string, options: RunOptions): Promise<Ru
   try {
     const problems = checkEnvironment(metadata, shared.environment, mode);
     if (problems.length > 0) throw refuse("environment", problems);
+
+    // After the agent exists, so its setup overlapped whatever this waits on,
+    // and before any Cell, so the wait can be a baseline of files the Cells
+    // are about to change.
+    await options.beforeCells;
 
     return await runCells({
       path,

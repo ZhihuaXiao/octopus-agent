@@ -77,6 +77,9 @@ export function openJournal(directory: string, id: string): Journal {
   const path = journalPath(directory, id);
   mkdirOwnerSync(journalsDirectory(directory));
 
+  // Once per open, not once per line. The mode is what matters, and chmod on
+  // every event kept the event loop busy for as long as the line was large.
+  let secured = false;
   return {
     append(entry) {
       const line: JournalLine = { at: new Date().toISOString(), ...entry };
@@ -84,7 +87,10 @@ export function openJournal(directory: string, id: string): Journal {
       // keeps the number for a line that lands, and a full disk stops this
       // session taking new work rather than inventing a gap (ADR-0021).
       appendFileSync(path, `${JSON.stringify(line)}\n`, { encoding: "utf8", mode: OWNER_FILE });
-      protectOwnerSync(path);
+      if (!secured) {
+        protectOwnerSync(path);
+        secured = true;
+      }
     },
   };
 }

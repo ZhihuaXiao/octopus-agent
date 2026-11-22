@@ -12,17 +12,12 @@
  */
 
 import type { CellResult, ToolCall, Usage } from "../agent/agent.js";
+import { clipToolText } from "../agent/tool-call.js";
 import { isRecord } from "../util/guards.js";
 
 /** The assistant messages among a turn's, which are where everything read here is. */
 const assistantMessagesOf = (turn: readonly unknown[]) =>
   turn.filter(isRecord).filter((message) => message.role === "assistant");
-
-/** How long one tool result may be. Past that, the rest is left off. */
-const LONGEST_RESULT = 20_000;
-
-const clipResult = (text: string) =>
-  text.length <= LONGEST_RESULT ? text : `${text.slice(0, LONGEST_RESULT)}\n…`;
 
 /**
  * Reads what one turn cost and did.
@@ -42,7 +37,7 @@ export function summariseTurn(turn: readonly unknown[]): Omit<CellResult, "text"
   for (const message of turn.filter(isRecord)) {
     if (message.role !== "toolResult") continue;
     const id = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
-    const result = clipResult(textBlocksOf(message.content));
+    const result = clipToolText(textBlocksOf(message.content));
     const isError = message.isError === true;
     if (id !== undefined) {
       toolResults.set(id, { result, ...(isError ? { isError: true } : {}) });

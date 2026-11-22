@@ -199,34 +199,59 @@ export async function writeTextFile(
   return { kind: "saved", path };
 }
 
+/** How many files to read at once. A run's baseline is the whole tree. */
+const READ_AT_ONCE = 32;
+
 /**
  * Every text file under `directory`, as path to bytes. Skips the directories
  * the folder tree skips, links, files that are too long, and files that are
- * not text. One file at a time, as listing Notebooks does.
+ * not text. Directories are listed together, and files are read together, so
+ * a workspace of many files does not wait on them one at a time.
  */
 export async function readTextFiles(directory: string): Promise<Map<string, string>> {
+  const paths: string[] = [];
+  await collect(directory, paths);
+  paths.sort();
   const found = new Map<string, string>();
-  await walk(directory, directory, found);
-  return found;
+  let cursor = 0;
+  const readNext = async (): Promise<void> => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      const path = paths[index];
+      if (path === undefined) return;
+      const read = await readOne(directory, path);
+      if (read !== undefined) found.set(read[0], read[1]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READ_AT_ONCE, paths.length) }, () => readNext()));
+  return new Map([...found.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-async function walk(directory: string, root: string, into: Map<string, string>): Promise<void> {
-  const dirents = await readdir(directory, { withFileTypes: true }).catch(() => []);
+async function collect(directory: string, paths: string[]): Promise<void> {
+  // A directory that cannot be listed is not an empty one. Swallowing the
+  // error would drop every file under it and let a run start against a
+  // baseline that never saw them.
+  const dirents = await readdir(directory, { withFileTypes: true });
+  const nested: Promise<void>[] = [];
   for (const dirent of dirents) {
     if (isSkipped(dirent.name)) continue;
     const path = join(directory, dirent.name);
-    if (dirent.isDirectory()) await walk(path, root, into);
-    else if (dirent.isFile() && isTextFile(dirent.name)) {
-      try {
-        const info = await lstat(path);
-        if (!info.isFile() || info.size > LONGEST_TEXT) continue;
-        const bytes = await readFile(path);
-        if (bytes.includes(0)) continue;
-        into.set(relative(root, path).split(sep).join("/"), bytes.toString("utf8"));
-      } catch {
-        continue;
-      }
-    }
+    if (dirent.isDirectory()) nested.push(collect(path, paths));
+    else if (dirent.isFile() && isTextFile(dirent.name)) paths.push(path);
+  }
+  await Promise.all(nested);
+}
+
+async function readOne(root: string, path: string): Promise<[string, string] | undefined> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > LONGEST_TEXT) return undefined;
+    const bytes = await readFile(path);
+    if (bytes.includes(0)) return undefined;
+    return [relative(root, path).split(sep).join("/"), bytes.toString("utf8")];
+  } catch {
+    return undefined;
   }
 }
 

@@ -1,5 +1,6 @@
 // @ts-check
 import { diffHunks, diffLines } from "./diff.js";
+import { adoptSnapshot, applyToolCall } from "./session-view.js";
 import {
   closeProbePopup,
   noteProbePopupClosed,
@@ -131,14 +132,14 @@ initTooltips();
  *   details: ChatEntryDetail[],
  * }} ChatDetails
  * @typedef {{ chats: ChatEntry[] }} ChatList
- * @typedef {{ name: string, input: unknown, result?: string, isError?: boolean }} ToolCall
+ * @typedef {{ name: string, input: unknown, id?: string, result?: string, isError?: boolean }} ToolCall
  * @typedef {"system" | "tools" | "rules" | "skills" | "conversation"} ContextPartName
  * @typedef {{ name: ContextPartName, tokens: number }} ContextPart
  * @typedef {{ tokens: number, window?: number, estimated: boolean, parts: ContextPart[] }} ContextUsage
  * @typedef {"idle" | "running" | "ok" | "error" | "timeout" | "interrupted" | "stale"} CellState
  * @typedef {(
  *   | { kind: "thinking", text: string }
- *   | { kind: "tool", name: string, input: unknown, result?: string, isError?: boolean }
+ *   | { kind: "tool", id?: string, name: string, input: unknown, result?: string, isError?: boolean }
  *   | { kind: "text", text: string }
  * )} CellPart
  * @typedef {{
@@ -184,6 +185,7 @@ initTooltips();
  *   inputs: InputView[],
  *   segments: SegmentView[],
  *   running: boolean,
+ *   run?: string,
  *   sequence: number,
  *   cells: CellView[],
  *   reviews?: TextReview[],
@@ -1824,6 +1826,10 @@ const abridged = (input) =>
 function renderToolCall(call) {
   const details = document.createElement("details");
   details.className = "cell-part tool-call";
+  if (call.id !== undefined) details.dataset.call = call.id;
+  // No result yet: the tool has been invoked and has not returned. A read of a
+  // file named in the prompt stays on screen while that file is being read.
+  if (call.result === undefined && call.isError !== true) details.classList.add("pending");
   if (call.isError) details.classList.add("failed");
   const summary = document.createElement("summary");
   summary.append(
@@ -1874,6 +1880,7 @@ function renderPart(part, index, format = "markdown") {
     node = renderToolCall({
       name: part.name,
       input: part.input,
+      ...(part.id !== undefined ? { id: part.id } : {}),
       ...(part.result !== undefined ? { result: part.result } : {}),
       ...(part.isError ? { isError: true } : {}),
     });
@@ -1904,6 +1911,7 @@ function partsOf(cell) {
   for (const call of cell.toolCalls)
     parts.push({
       kind: "tool",
+      ...(call.id !== undefined ? { id: call.id } : {}),
       name: call.name,
       input: call.input,
       ...(call.result !== undefined ? { result: call.result } : {}),
@@ -2035,6 +2043,28 @@ function appendToolCall(id, call) {
   if (!(stream instanceof HTMLElement)) return;
   const parts = cellNamed(id)?.parts;
   stream.append(renderPart({ kind: "tool", ...call }, parts === undefined ? 0 : parts.length - 1));
+}
+
+/**
+ * Replaces the card for a call that already started. `id` pairs the result
+ * with that card; without one there is nothing to update and the call is drawn
+ * as a new card.
+ * @param {string} id
+ * @param {ToolCall} call
+ */
+function updateToolCall(id, call) {
+  const stream = cellItem(id)?.querySelector(".cell-stream");
+  if (!(stream instanceof HTMLElement) || call.id === undefined) {
+    appendToolCall(id, call);
+    return;
+  }
+  const existing = stream.querySelector(`[data-call="${CSS.escape(call.id)}"]`);
+  if (!(existing instanceof HTMLElement)) {
+    appendToolCall(id, call);
+    return;
+  }
+  const index = Number(existing.dataset.part ?? "0");
+  existing.replaceWith(renderPart({ kind: "tool", ...call }, Number.isNaN(index) ? 0 : index));
 }
 
 /**
@@ -4404,7 +4434,10 @@ async function saveCellEdit(cell, status, buttons) {
       if (response.status === 409) {
         const now = await request(`/api/sessions/${state.id}`);
         if (now.ok) {
-          watching.state = /** @type {NotebookSessionState} */ (await now.json());
+          watching.state = adoptSnapshot(
+            watching.state,
+            /** @type {NotebookSessionState} */ (await now.json()),
+          );
         }
         status.textContent = `${problem}\nSave again to write over it, or cancel to see what it holds now.`;
       } else {
@@ -4422,7 +4455,10 @@ async function saveCellEdit(cell, status, buttons) {
     pendingNewCell = undefined;
     editingDraftCell = undefined;
     editingCellId = undefined;
-    watching.state = /** @type {NotebookSessionState} */ (await response.json());
+    watching.state = adoptSnapshot(
+      watching.state,
+      /** @type {NotebookSessionState} */ (await response.json()),
+    );
     renderSession();
     return newId;
   } catch (cause) {
@@ -4605,7 +4641,10 @@ async function removeNotebookCell(cellId) {
     if (response.status === 409) {
       const now = await request(`/api/sessions/${state.id}`);
       if (now.ok) {
-        watching.state = /** @type {NotebookSessionState} */ (await now.json());
+        watching.state = adoptSnapshot(
+          watching.state,
+          /** @type {NotebookSessionState} */ (await now.json()),
+        );
       }
       status.textContent = "The notebook changed on disk. Remove again to save over it.";
       renderSession();
@@ -4619,7 +4658,10 @@ async function removeNotebookCell(cellId) {
     cellDrafts.delete(cellId);
     openedForNotebook().delete(cellFoldKey(cellId));
     status.textContent = "";
-    watching.state = /** @type {NotebookSessionState} */ (await response.json());
+    watching.state = adoptSnapshot(
+      watching.state,
+      /** @type {NotebookSessionState} */ (await response.json()),
+    );
     renderSession();
   } catch (cause) {
     status.textContent = `Could not remove cell: ${describe(cause)}`;
@@ -5822,17 +5864,9 @@ function apply(event) {
     }
     case "cell-tool-call": {
       const cell = cellNamed(event.cell);
-      if (cell !== undefined) {
-        cell.toolCalls.push(event.call);
-        cell.parts?.push({
-          kind: "tool",
-          name: event.call.name,
-          input: event.call.input,
-          ...(event.call.result !== undefined ? { result: event.call.result } : {}),
-          ...(event.call.isError ? { isError: true } : {}),
-        });
-      }
-      appendToolCall(event.cell, event.call);
+      if (cell !== undefined) applyToolCall(cell, event.call);
+      if (event.call.id !== undefined) updateToolCall(event.cell, event.call);
+      else appendToolCall(event.cell, event.call);
       followLatestAgent(event.cell);
       return;
     }
@@ -5932,7 +5966,9 @@ function apply(event) {
       // on the page is left alone, since it is the author's work in progress.
       // A rename is the same event with a new path, and the address follows it.
       const moved = event.session.notebook !== asked;
-      watching.state = event.session;
+      // An older snapshot must not wipe tool rows the page has already heard.
+      // A snapshot that is current is the session the server sent.
+      watching.state = adoptSnapshot(state, event.session);
       if (draft !== undefined && !draft.saving && draft.base !== event.session.revision) {
         element("editor-status").textContent =
           `${event.session.notebook} has changed since this draft was begun. Save to write over it, or cancel to see what it holds now.`;
@@ -6017,7 +6053,7 @@ async function startRun(cells, inputs) {
       ).json()
     );
     if (watching?.state === state && watching.sequence === answered.sequence) {
-      state.running = true;
+      state.running = answered.running;
       renderSession();
     }
   } catch (cause) {
@@ -7382,7 +7418,10 @@ async function saveDraft() {
     if (draft !== edited || watching?.state.id !== state.id) return false;
     if (response.ok) {
       syncDraftFolds();
-      watching.state = /** @type {NotebookSessionState} */ (await response.json());
+      watching.state = adoptSnapshot(
+        watching.state,
+        /** @type {NotebookSessionState} */ (await response.json()),
+      );
       stopEditing();
       element("session-status").textContent = "";
       return true;
@@ -7393,7 +7432,10 @@ async function saveDraft() {
       // so saving again is a choice to write over it, made knowingly.
       const now = await request(`/api/sessions/${state.id}`);
       if (now.ok && draft === edited) {
-        watching.state = /** @type {NotebookSessionState} */ (await now.json());
+        watching.state = adoptSnapshot(
+          watching.state,
+          /** @type {NotebookSessionState} */ (await now.json()),
+        );
         edited.base = watching.state.revision;
       }
       status.textContent = `${problem}\nSave again to write over it, or cancel to see what it holds now.`;

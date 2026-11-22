@@ -12,7 +12,12 @@ import type { Environment } from "./environment.js";
 export interface ToolCall {
   name: string;
   input: unknown;
-  /** What the tool returned, once it had. */
+  /**
+   * The id pi gave this call, when it has one. A result for the same id updates
+   * the call that already started, instead of being recorded as a second call.
+   */
+  id?: string;
+  /** What the tool returned, once it had. Absent while the tool is still running. */
   result?: string;
   /** Whether the tool finished with an error. */
   isError?: boolean;

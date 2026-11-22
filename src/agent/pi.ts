@@ -354,11 +354,20 @@ export async function createPiAgent(options: AgentSetup): Promise<Agent> {
       const unsubscribe = session.subscribe((event) => {
         if (event.type === "agent_start" && signal?.aborted) stop();
         if (event.type === "auto_retry_start") retries.push({ error: event.errorMessage });
-        // As pi starts the tool, remember its input arguments.
+        // Announce the call as pi starts it, before the tool has read or written
+        // anything. The page can show the call while a file is still being read.
+        // The arguments are clipped here: a `write` carries the file it is writing.
         if (event.type === "tool_execution_start") {
-          inFlightCalls.set(event.toolCallId, { name: event.toolName, input: event.args ?? null });
+          const started = {
+            id: event.toolCallId,
+            name: event.toolName,
+            input: event.args ?? null,
+          };
+          inFlightCalls.set(event.toolCallId, { name: started.name, input: started.input });
+          onToolCall?.(started);
         }
-        // As pi finishes the tool, announce the call with its validated input and result.
+        // The same call again, now with what the tool returned. The id pairs it
+        // with the start, so the page updates that card instead of adding another.
         if (event.type === "tool_execution_end") {
           const start = inFlightCalls.get(event.toolCallId);
           inFlightCalls.delete(event.toolCallId);
@@ -376,6 +385,7 @@ export async function createPiAgent(options: AgentSetup): Promise<Agent> {
             }
           }
           onToolCall?.({
+            id: event.toolCallId,
             name,
             input,
             ...(result !== undefined ? { result } : {}),

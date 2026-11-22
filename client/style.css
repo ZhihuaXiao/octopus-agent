@@ -2939,6 +2939,11 @@ button.context-ring svg {
   font-size: 0.85rem;
 }
 
+.tool-call.pending .tool-name::after {
+  content: " …";
+  opacity: 0.55;
+}
+
 .tool-call summary {
   display: flex;
   gap: 0.6rem;

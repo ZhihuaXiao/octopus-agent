@@ -123,7 +123,7 @@ export type CellState = "idle" | "running" | CellStatus | "stale";
  */
 export type CellPart =
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; name: string; input: unknown; result?: string; isError?: boolean }
+  | { kind: "tool"; id?: string; name: string; input: unknown; result?: string; isError?: boolean }
   | { kind: "text"; text: string };
 
 /**
@@ -534,6 +534,46 @@ function textOfParts(parts: readonly CellPart[]): string {
   return parts.map((part) => (part.kind === "text" ? part.text : "")).join("");
 }
 
+/** A tool piece the page can draw, as the call was recorded. */
+function toolPart(call: ToolCall): Extract<CellPart, { kind: "tool" }> {
+  return {
+    kind: "tool",
+    ...(call.id !== undefined ? { id: call.id } : {}),
+    name: call.name,
+    input: call.input,
+    ...(call.result !== undefined ? { result: call.result } : {}),
+    ...(call.isError === true ? { isError: true } : {}),
+  };
+}
+
+/**
+ * Records `call` on the turn in flight. A second event with the same id — the
+ * result arriving after the start — updates that call. A call with no id is
+ * another call, which is how a scripted turn reports one that already finished.
+ */
+function applyToolCall(calls: ToolCall[], parts: CellPart[], call: ToolCall): void {
+  const id = call.id;
+  if (id !== undefined) {
+    const at = calls.findIndex((item) => item.id === id);
+    if (at !== -1) {
+      const prior = calls[at];
+      if (prior !== undefined) calls[at] = { ...prior, ...call };
+      const part = parts.find((item) => item.kind === "tool" && item.id === id);
+      if (part !== undefined && part.kind === "tool") {
+        part.name = call.name;
+        part.input = call.input;
+        if (call.result !== undefined) part.result = call.result;
+        else delete part.result;
+        if (call.isError === true) part.isError = true;
+        else delete part.isError;
+      } else parts.push(toolPart(call));
+      return;
+    }
+  }
+  calls.push(call);
+  parts.push(toolPart(call));
+}
+
 async function createNotebookSession(setup: NotebookSessionSetup): Promise<NotebookSession> {
   const { id, agent, journal, directory, access } = setup;
   /** Where the file is now. A rename moves both, and everything after it reads these. */
@@ -803,14 +843,7 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
       case "cell-tool-call": {
         const inFlight = speaking.get(event.cell);
         if (inFlight === undefined) break;
-        inFlight.calls.push(event.call);
-        inFlight.parts.push({
-          kind: "tool",
-          name: event.call.name,
-          input: event.call.input,
-          ...(event.call.result !== undefined ? { result: event.call.result } : {}),
-          ...(event.call.isError ? { isError: true } : {}),
-        });
+        applyToolCall(inFlight.calls, inFlight.parts, event.call);
         break;
       }
       case "cell-ended": {
@@ -1170,6 +1203,9 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
   let held = setup.recovered?.header.revision;
   for (const line of setup.recovered?.lines ?? []) {
     if (!isEvent(line)) continue;
+    // The line as it was written. Clipping belongs at the moment the line is
+    // appended, so a browser that comes back is told the event it would have
+    // heard, not a shorter one made up on the way in (ADR-0021).
     const { at, ...event } = line;
     events.push(event);
     sequence = event.sequence;
@@ -1213,15 +1249,7 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
                   if (round.thinking !== undefined && round.thinking !== "") {
                     parts.push({ kind: "thinking", text: round.thinking });
                   }
-                  for (const call of round.toolCalls) {
-                    parts.push({
-                      kind: "tool",
-                      name: call.name,
-                      input: call.input,
-                      ...(call.result !== undefined ? { result: call.result } : {}),
-                      ...(call.isError ? { isError: true } : {}),
-                    });
-                  }
+                  for (const call of round.toolCalls) parts.push(toolPart(call));
                   if (round.text !== "") {
                     parts.push({ kind: "text", text: round.text });
                   }
@@ -1232,15 +1260,7 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
               if (cell.thinking !== undefined && cell.thinking !== "") {
                 parts.push({ kind: "thinking", text: cell.thinking });
               }
-              for (const call of cell.toolCalls) {
-                parts.push({
-                  kind: "tool",
-                  name: call.name,
-                  input: call.input,
-                  ...(call.result !== undefined ? { result: call.result } : {}),
-                  ...(call.isError ? { isError: true } : {}),
-                });
-              }
+              for (const call of cell.toolCalls) parts.push(toolPart(call));
               if (cell.text !== "") {
                 parts.push({ kind: "text", text: cell.text });
               }
@@ -1352,16 +1372,15 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
       };
 
       const over = (async () => {
-        try {
-          await takeBaseline();
-        } catch (cause) {
-          current = undefined;
-          observe({
-            type: "run-refused",
-            error: cause instanceof Error ? cause.message : String(cause),
-          });
-          return;
-        }
+        // Read the workspace while the agent is set up. runNotebook waits on
+        // this before the first Cell, so a Cell cannot change a file that has
+        // not been read yet, and the two are not one after the other.
+        const baseline = takeBaseline();
+        // The read can fail while the agent is still being set up, before
+        // `beforeCells` is awaited. A handler has to be on the promise from
+        // the start, or that failure is an unhandled rejection. Awaiting it
+        // later still rejects, which is what stops the run.
+        void baseline.catch(() => undefined);
 
         const finish = async (settle: () => void) => {
           // Still running while the review is taken, so a browser that asks
@@ -1380,12 +1399,16 @@ async function createNotebookSession(setup: NotebookSessionSetup): Promise<Noteb
             bashStops: cellStops,
             access,
             servedDirectory: directory,
+            beforeCells: baseline,
             ...(request.cells !== undefined ? { cells: request.cells } : {}),
             ...(request.inputs !== undefined ? { inputs: request.inputs } : {}),
             ...(last !== undefined ? { continues: last } : {}),
           });
           await finish(() => observe({ type: "run-ended", record }));
         } catch (cause) {
+          // A refusal before the first Cell never waited on the baseline. Swallow
+          // it here so a read that fails afterwards is not an unhandled rejection.
+          await baseline.catch(() => undefined);
           await finish(() =>
             observe({
               type: "run-refused",
