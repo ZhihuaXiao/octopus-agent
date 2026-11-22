@@ -66,8 +66,20 @@ another.
 _Avoid_: profile, persona, preset, agent type, run mode
 
 **Workspace**:
-The directory a Notebook operates on.
-_Avoid_: project, root, cwd, folder
+The directory a Notebook operates on. Distinct from a Side Directory (ADR-0026).
+_Avoid_: project, root, cwd, folder, side directory
+
+**Served Directory**:
+The directory the server lists and from which it opens Notebooks. A Workspace is this
+directory, or a directory inside it.
+_Avoid_: workspace, root, project, folder
+
+**Side Directory**:
+A directory outside the Served Directory — a parent of it included, with the Served
+Directory left out of the listing — that the user adds and the server remembers, so
+they can open and edit files there by hand. Not a Workspace: a file in it is not a
+Workspace Review, and a notebook file there does not become the Notebook Session (ADR-0026).
+_Avoid_: workspace, folder, root, mount, project
 
 **Declared Environment**:
 What a Notebook says it needs of the machine that runs it: its Workspace, Tools, Skills,
