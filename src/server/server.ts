@@ -27,7 +27,7 @@ import { readFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { isIP } from "node:net";
 import { homedir, networkInterfaces } from "node:os";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 
@@ -71,6 +71,7 @@ import {
   createModelCatalog,
 } from "../model/catalog.js";
 import {
+  type TreeEntry,
   branchNotebook,
   copyNotebook,
   createNotebook,
@@ -82,7 +83,7 @@ import {
   removeWorkspaceFile,
   storeWorkspaceFile,
 } from "./notebooks.js";
-import { readTextFile, writeTextFile } from "./text-files.js";
+import { type SideDirectorySet, openSideDirectorySet } from "./side-directories.js";
 import { listInstalledSkills } from "./skills.js";
 import {
   type NotebookSessions,
@@ -195,6 +196,8 @@ const DISCONNECT_ROUTE = "/api/disconnect";
 const NOTEBOOKS_ROUTE = "/api/notebooks";
 /** The served directory as folders and files, for the sidebar. */
 const TREE_ROUTE = "/api/tree";
+/** A Side Directory named for the Served Directory, listed after it. */
+const SIDE_DIRECTORIES_ROUTE = "/api/side-directories";
 /** One text file under the served directory, for a subtab to show. */
 const TEXT_ROUTE = "/api/text";
 /** Skills installed for the user and, when a Notebook is named, for its Workspace. */
@@ -388,14 +391,61 @@ async function serveNotebooks(directory: string, response: ServerResponse): Prom
   json(response, 200, { directory, notebooks });
 }
 
-/** The served directory as folders and the files in them, so the sidebar can open a folder. */
-async function serveTree(directory: string, response: ServerResponse): Promise<void> {
-  json(response, 200, { directory, entries: await listTree(directory) });
+/**
+ * Paths in a Side Directory listing are real paths, so opening one names that
+ * file and not a relative path in the Served Directory.
+ */
+function entriesFrom(root: string, entries: readonly TreeEntry[]): TreeEntry[] {
+  return entries.map((entry) => {
+    const path = join(root, entry.path);
+    if (entry.kind === "directory") {
+      return { ...entry, path, children: entriesFrom(root, entry.children) };
+    }
+    return { ...entry, path };
+  });
+}
+
+/** The Served Directory, then each Side Directory, so the sidebar can draw both. */
+async function serveTree(served: Served, response: ServerResponse): Promise<void> {
+  const sides = [];
+  for (const directory of served.sides.list()) {
+    sides.push({ directory, entries: entriesFrom(directory, await listTree(directory)) });
+  }
+  json(response, 200, {
+    directory: served.directory,
+    entries: await listTree(served.directory),
+    sides,
+  });
+}
+
+/** Names a Side Directory for this Served Directory. The path is the body. */
+async function addSideDirectory(
+  served: Served,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const body = await readJson(request);
+  if (!isRecord(body) || !hasKeys(body, ["path"]) || typeof body.path !== "string") {
+    reply(response, 400, "The request must name a directory, as JSON.\n");
+    return;
+  }
+  const added = await served.sides.add(body.path);
+  switch (added.kind) {
+    case "added":
+      json(response, 201, { directory: added.directory });
+      return;
+    case "unchanged":
+      reply(response, 409, "That directory is already a Side Directory.\n");
+      return;
+    case "refused":
+      reply(response, added.status, `${added.problem}\n`);
+      return;
+  }
 }
 
 /** One text file, as a subtab reads it. The path is the query `path`. */
 async function serveText(
-  directory: string,
+  served: Served,
   searchParams: URLSearchParams,
   response: ServerResponse,
 ): Promise<void> {
@@ -404,7 +454,7 @@ async function serveText(
     reply(response, 400, "The request must name a text file.\n");
     return;
   }
-  const read = await readTextFile(directory, name);
+  const read = await served.sides.readText(name);
   switch (read.kind) {
     case "text":
       json(response, 200, { path: read.path, text: read.text });
@@ -437,7 +487,7 @@ async function saveText(
     reply(response, 400, "The request must name a text file and its new text, as JSON.\n");
     return;
   }
-  const written = await writeTextFile(served.directory, body.path, body.text);
+  const written = await served.sides.writeText(body.path, body.text);
   switch (written.kind) {
     case "saved": {
       // A Notebook a session holds is that session's file. Saving it here
@@ -1923,6 +1973,8 @@ function permitted(
 
 interface Served {
   readonly directory: string;
+  /** Side Directories named for this Served Directory, in the order they were added. */
+  readonly sides: SideDirectorySet;
   readonly sessions: NotebookSessions;
   readonly auth: Auth;
   /** Where the served directory's chats are, when not where pi keeps them. */
@@ -2219,14 +2271,18 @@ async function handle(
     }
     return;
   }
+  if (pathname === SIDE_DIRECTORIES_ROUTE) {
+    if (permitted(WRITES, request, response)) await addSideDirectory(served, request, response);
+    return;
+  }
   if (pathname === TREE_ROUTE) {
-    if (permitted(READS, request, response)) await serveTree(served.directory, response);
+    if (permitted(READS, request, response)) await serveTree(served, response);
     return;
   }
   if (pathname === TEXT_ROUTE) {
     if (!permitted([...READS, ...WRITES], request, response)) return;
     if (WRITES.includes(request.method ?? "")) await saveText(served, request, response);
-    else await serveText(served.directory, searchParams, response);
+    else await serveText(served, searchParams, response);
     return;
   }
   if (pathname === SKILLS_ROUTE) {
@@ -2315,6 +2371,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   );
   const served: Served = {
     directory,
+    sides: await openSideDirectorySet(directory),
     sessions,
     auth,
     chats: options.chatDirectory !== undefined ? { chatDirectory: options.chatDirectory } : {},

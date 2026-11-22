@@ -1,0 +1,160 @@
+/**
+ * The Side Directories named for one Served Directory, in the order they were
+ * added. Each is listed after the Served Directory so a file there can be
+ * opened by hand (ADR-0026).
+ *
+ * The set is the list of absolute real paths, written in the Served
+ * Directory's `.octo` beside its journals, so a server that starts again, and
+ * a second browser, see the same directories. A text file is read and written
+ * when its path resolves inside the Served Directory or inside one of these,
+ * and refused when it resolves in neither.
+ *
+ * The Served Directory, anything inside it, a missing path, and a file are
+ * refused. A parent that contains the Served Directory is refused too.
+ * Naming a directory already in the set, including by another path to the
+ * same real directory, leaves the set unchanged.
+ */
+
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+
+import { within } from "../util/paths.js";
+import { OWNER_FILE, mkdirOwner, protectOwner } from "../util/owner.js";
+import { type ReadText, type WrittenText, readTextFile, writeTextFile } from "./text-files.js";
+
+/** Where the set is written: beside the journals, not inside one of them. */
+const SET_FILE = join(".octo", "side-directories.json");
+
+/** The set of Side Directories for one Served Directory. */
+export interface SideDirectorySet {
+  list(): readonly string[];
+  add(named: string): Promise<AddedSideDirectory>;
+  readText(name: string): Promise<ReadText>;
+  writeText(name: string, text: string): Promise<WrittenText>;
+}
+
+/** How naming a Side Directory went. */
+export type AddedSideDirectory =
+  | { readonly kind: "added"; readonly directory: string }
+  | { readonly kind: "unchanged"; readonly directory: string }
+  | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
+
+const setFile = (servedDirectory: string) => join(servedDirectory, SET_FILE);
+
+async function readSet(servedDirectory: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readFile(setFile(servedDirectory), "utf8");
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw cause;
+  }
+  const parsed = JSON.parse(text) as unknown;
+  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
+    throw new Error(`The Side Directory set in ${servedDirectory} cannot be read.`);
+  }
+  return parsed;
+}
+
+async function writeSet(servedDirectory: string, directories: readonly string[]): Promise<void> {
+  const file = setFile(servedDirectory);
+  await mkdirOwner(join(servedDirectory, ".octo"));
+  await writeFile(file, `${JSON.stringify(directories)}\n`, { encoding: "utf8", mode: OWNER_FILE });
+  await protectOwner(file);
+}
+
+/**
+ * The real file `name` names inside one Side Directory. A relative path is a
+ * file of the Served Directory, so it is not looked for here.
+ */
+function sideFile(
+  directories: readonly string[],
+  name: string,
+): { readonly root: string; readonly relativePath: string; readonly absolute: string } | undefined {
+  if (!isAbsolute(name)) return undefined;
+  const absolute = resolve(name);
+  for (const root of directories) {
+    if (!within(root, absolute)) continue;
+    return { root, absolute, relativePath: relative(root, absolute).split(sep).join("/") };
+  }
+  return undefined;
+}
+
+/**
+ * The real directory `named` would add, or why it is not a Side Directory.
+ * A parent of the Served Directory is refused: listing one, and leaving the
+ * Served Directory out of it, is a later change.
+ */
+async function locateDirectory(
+  servedDirectory: string,
+  named: string,
+): Promise<
+  | { readonly kind: "directory"; readonly directory: string }
+  | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string }
+> {
+  let directory: string;
+  try {
+    directory = await realpath(resolve(servedDirectory, named));
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { kind: "refused", status: 404, problem: "That path is not there." };
+    }
+    throw cause;
+  }
+  const servedReal = await realpath(servedDirectory);
+  if (directory === servedReal) {
+    return { kind: "refused", status: 400, problem: "That path is the Served Directory." };
+  }
+  if (within(servedReal, directory)) {
+    return { kind: "refused", status: 400, problem: "That path is inside the Served Directory." };
+  }
+  const info = await stat(directory);
+  if (!info.isDirectory()) {
+    return { kind: "refused", status: 400, problem: "That path is a file." };
+  }
+  if (within(directory, servedReal)) {
+    return {
+      kind: "refused",
+      status: 400,
+      problem: "That path contains the Served Directory.",
+    };
+  }
+  return { kind: "directory", directory };
+}
+
+/** The set stored for `servedDirectory`, or an empty one when none has been named. */
+export async function openSideDirectorySet(servedDirectory: string): Promise<SideDirectorySet> {
+  const directories = await readSet(servedDirectory);
+  return {
+    list: () => directories,
+    async add(named: string): Promise<AddedSideDirectory> {
+      const located = await locateDirectory(servedDirectory, named);
+      if (located.kind === "refused") return located;
+      if (directories.includes(located.directory)) {
+        return { kind: "unchanged", directory: located.directory };
+      }
+      directories.push(located.directory);
+      await writeSet(servedDirectory, directories);
+      return { kind: "added", directory: located.directory };
+    },
+    async readText(name: string): Promise<ReadText> {
+      const servedRead = await readTextFile(servedDirectory, name);
+      if (servedRead.kind !== "invalid") return servedRead;
+      const side = sideFile(directories, name);
+      if (side === undefined) return { kind: "invalid" };
+      const read = await readTextFile(side.root, side.relativePath);
+      if (read.kind === "text") return { kind: "text", path: side.absolute, text: read.text };
+      return read;
+    },
+    async writeText(name: string, text: string): Promise<WrittenText> {
+      const servedWrite = await writeTextFile(servedDirectory, name, text);
+      if (servedWrite.kind !== "invalid") return servedWrite;
+      const side = sideFile(directories, name);
+      if (side === undefined) return { kind: "invalid" };
+      const written = await writeTextFile(side.root, side.relativePath, text);
+      if (written.kind === "saved") return { kind: "saved", path: side.absolute };
+      return written;
+    },
+  };
+}

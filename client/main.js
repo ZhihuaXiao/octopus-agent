@@ -593,7 +593,8 @@ async function showList() {
  *   | { name: string, path: string, kind: "notebook", title: string, model?: string, mode?: string }
  *   | { name: string, path: string, kind: "text" }
  *   | { name: string, path: string, kind: "file" }} TreeNode
- * @typedef {{ directory: string, entries: TreeNode[] }} FileTree
+ * @typedef {{ directory: string, entries: TreeNode[] }} SideListing
+ * @typedef {{ directory: string, entries: TreeNode[], sides?: SideListing[] }} FileTree
  */
 
 /** The Notebooks last listed, so a new one can be offered a name none of them has. */
@@ -637,12 +638,14 @@ function reveal(notebook) {
 /**
  * What one folder holds: its folders, then its files. A Notebook opens as a
  * Notebook. A text file opens in a subtab. Any other file is only listed.
- * A small menu on a folder uploads into it. The same menu on a file edits it
- * when it is text, renames it, downloads it, or deletes it.
+ * In a Side Directory, a Notebook file opens as text and does not become the
+ * Notebook Session. A small menu on a folder uploads into it. The same menu
+ * on a file edits it when it is text, renames it, downloads it, or deletes it.
  * @param {TreeNode[]} nodes
+ * @param {boolean} [hand] True when these nodes are a Side Directory.
  * @returns {HTMLLIElement[]}
  */
-function renderNodes(nodes) {
+function renderNodes(nodes, hand = false) {
   return nodes.map((node) => {
     if (node.kind === "directory") {
       const path = `${node.path}/`;
@@ -657,7 +660,7 @@ function renderNodes(nodes) {
       contents.append(
         ...(node.children.length === 0
           ? [make("li", "tree-empty", "Empty")]
-          : renderNodes(node.children)),
+          : renderNodes(node.children, hand)),
       );
       const summary = document.createElement("summary");
       const line = make("span", "tree-summary-line");
@@ -668,7 +671,7 @@ function renderNodes(nodes) {
       item.append(details);
       return item;
     }
-    if (node.kind === "notebook") {
+    if (node.kind === "notebook" && !hand) {
       const item = make("li", "tree-notebook");
       const link = document.createElement("a");
       link.append(octoName(node.name));
@@ -677,7 +680,7 @@ function renderNodes(nodes) {
       item.append(treeRow(link, node.path, "notebook"));
       return item;
     }
-    if (node.kind === "text") {
+    if (node.kind === "text" || node.kind === "notebook") {
       const item = make("li", "tree-text");
       const button = make("button", "tree-open", node.name);
       button.type = "button";
@@ -1099,7 +1102,45 @@ function drawTree(found) {
   root.textContent = `${found.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? found.directory}/`;
   root.title = found.directory;
   element("tree").replaceChildren(...renderNodes(found.entries));
-  element("tree-status").textContent = found.entries.length === 0 ? "This folder is empty." : "";
+  element("side-directories").replaceChildren(...(found.sides ?? []).map(renderSide));
+  const empty = found.entries.length === 0 && (found.sides ?? []).length === 0;
+  element("tree-status").textContent = empty ? "This folder is empty." : "";
+}
+
+/**
+ * One Side Directory, drawn after the Served Directory. A text file opens in
+ * the existing non-notebook tab. A Notebook file opens as text.
+ * @param {SideListing} side
+ * @returns {HTMLElement}
+ */
+function renderSide(side) {
+  const block = make("section", "side-directory");
+  const heading = make("h2", "tree-root");
+  const leaf = side.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? side.directory;
+  heading.textContent = `${leaf}/`;
+  heading.title = side.directory;
+  heading.setAttribute("aria-label", `Side Directory ${leaf}`);
+  const list = make("ul", "tree");
+  const nodes = renderNodes(side.entries, true);
+  list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  block.append(heading, list);
+  return block;
+}
+
+/**
+ * Asks for a path on this machine and adds it as a Side Directory.
+ */
+async function nameSideDirectory() {
+  const named = window.prompt("Name a directory outside the Served Directory:")?.trim();
+  if (named === undefined || named === "") return;
+  const status = element("tree-status");
+  try {
+    await post("/api/side-directories", { path: named });
+    const listedAgain = await refreshTree();
+    if (listedAgain) status.textContent = "";
+  } catch (cause) {
+    status.textContent = describe(cause);
+  }
 }
 
 /** @returns {Promise<FileTree>} */
@@ -9805,6 +9846,7 @@ element("tree-upload").addEventListener("click", (event) => {
   event.stopPropagation();
   openTreeMenu(/** @type {HTMLButtonElement} */ (element("tree-upload")), [
     { label: "Upload", run: () => chooseUpload("") },
+    { label: "Add a Side Directory", run: () => void nameSideDirectory() },
   ]);
 });
 element("sidebar").addEventListener("scroll", closeTreeMenu);
