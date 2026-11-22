@@ -12,7 +12,8 @@
  * The Served Directory, anything inside it, a missing path, and a file are
  * refused. A parent that contains the Served Directory is refused too.
  * Naming a directory already in the set, including by another path to the
- * same real directory, leaves the set unchanged.
+ * same real directory, leaves the set unchanged. Removing one forgets that
+ * path and leaves its files on disk.
  */
 
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -29,6 +30,8 @@ const SET_FILE = join(".octo", "side-directories.json");
 export interface SideDirectorySet {
   list(): readonly string[];
   add(named: string): Promise<AddedSideDirectory>;
+  /** Forgets `named`. The directory's files stay on disk. */
+  remove(named: string): Promise<RemovedSideDirectory>;
   readText(name: string): Promise<ReadText>;
   writeText(name: string, text: string): Promise<WrittenText>;
 }
@@ -37,6 +40,12 @@ export interface SideDirectorySet {
 export type AddedSideDirectory =
   | { readonly kind: "added"; readonly directory: string }
   | { readonly kind: "unchanged"; readonly directory: string }
+  | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
+
+/** How removing a Side Directory went. The files are never removed. */
+export type RemovedSideDirectory =
+  | { readonly kind: "removed" }
+  | { readonly kind: "absent" }
   | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
 
 const setFile = (servedDirectory: string) => join(servedDirectory, SET_FILE);
@@ -137,6 +146,15 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       directories.push(located.directory);
       await writeSet(servedDirectory, directories);
       return { kind: "added", directory: located.directory };
+    },
+    async remove(named: string): Promise<RemovedSideDirectory> {
+      const located = await locateDirectory(servedDirectory, named);
+      if (located.kind === "refused") return located;
+      const index = directories.indexOf(located.directory);
+      if (index < 0) return { kind: "absent" };
+      directories.splice(index, 1);
+      await writeSet(servedDirectory, directories);
+      return { kind: "removed" };
     },
     async readText(name: string): Promise<ReadText> {
       const servedRead = await readTextFile(servedDirectory, name);

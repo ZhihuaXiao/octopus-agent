@@ -104,6 +104,13 @@ body {
   margin-top: 1.25rem;
 }
 
+.side-directory-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
 .side-directory .tree-root {
   margin: 0 0 0.25rem;
 }

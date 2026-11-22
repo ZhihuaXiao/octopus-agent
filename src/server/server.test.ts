@@ -448,6 +448,14 @@ const post = (server: RunningServer, path: string, body?: unknown) =>
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
+/** A JSON request that removes something, as the client sends one. */
+const del = (server: RunningServer, path: string, body?: unknown) =>
+  get(server, path, {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+
 /** One Cell as a Notebook Session shows it, with as much of its shape as the tests read. */
 interface CellView {
   id: string;
@@ -3509,6 +3517,71 @@ describe("a Side Directory", () => {
           entries: [{ kind: "text", name: "note.txt", path: join(side, "note.txt") }],
         },
       ],
+    });
+  });
+
+  it("takes a Side Directory off the sidebar and leaves its files on disk", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const kept = await realpath(await mkdtemp(join(tmpdir(), "octo-kept-")));
+    const note = join(side, "note.txt");
+    const keptNote = join(kept, "kept.txt");
+    await writeFile(note, "beside\n", "utf8");
+    await writeFile(keptNote, "stay\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: kept })).status).toBe(201);
+
+    const removed = await del(server, "/api/side-directories", { path: side });
+
+    expect(removed.status).toBe(204);
+    expect(await removed.text()).toBe("");
+    expect(await readFile(note, "utf8")).toBe("beside\n");
+    expect(await readFile(join(server.directory, "inside.txt"), "utf8")).toBe("in\n");
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: kept,
+          entries: [{ kind: "text", name: "kept.txt", path: keptNote }],
+        },
+      ],
+    });
+    expect((await get(server, `/api/text?path=${encodeURIComponent(note)}`)).status).toBe(400);
+  });
+
+  it("forgets a removed Side Directory, so it does not come back while its folder exists", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const kept = await realpath(await mkdtemp(join(tmpdir(), "octo-kept-")));
+    const note = join(side, "note.txt");
+    const keptNote = join(kept, "kept.txt");
+    await writeFile(note, "beside\n", "utf8");
+    await writeFile(keptNote, "stay\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: kept })).status).toBe(201);
+    expect((await del(server, "/api/side-directories", { path: side })).status).toBe(204);
+
+    const again = await restart(server);
+
+    expect(await readFile(note, "utf8")).toBe("beside\n");
+    expect(await readFile(keptNote, "utf8")).toBe("stay\n");
+    expect(await (await get(again, "/api/tree")).json()).toEqual({
+      directory: again.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [
+        {
+          directory: kept,
+          entries: [{ kind: "text", name: "kept.txt", path: keptNote }],
+        },
+      ],
+    });
+    expect((await get(again, `/api/text?path=${encodeURIComponent(note)}`)).status).toBe(400);
+    expect(
+      await (await get(again, `/api/text?path=${encodeURIComponent(keptNote)}`)).json(),
+    ).toEqual({
+      path: keptNote,
+      text: "stay\n",
     });
   });
 });
