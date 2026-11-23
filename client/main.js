@@ -6,6 +6,8 @@ import {
   drawnTextTabs,
   fileDeleted,
   fileReturned,
+  folderDeleteConfirmation,
+  folderDeleted,
   openTextTab,
   renameTextTab,
   saveTextTab,
@@ -678,7 +680,7 @@ function renderNodes(nodes, hand = false) {
       );
       const summary = document.createElement("summary");
       const line = make("span", "tree-summary-line");
-      line.append(make("span", "tree-folder-name", `${node.name}/`), folderMenu(node.path));
+      line.append(make("span", "tree-folder-name", `${node.name}/`), folderMenu(node.path, hand));
       summary.append(line);
       details.append(summary, contents);
       attachFolderDrop(details, node.path, details);
@@ -808,10 +810,11 @@ function treeMenuButton(label, actions) {
  * @param {string} folder
  * @returns {HTMLButtonElement}
  */
-function folderMenu(folder) {
-  return treeMenuButton(`Actions for ${folder}`, [
-    { label: "Upload", run: () => chooseUpload(folder) },
-  ]);
+function folderMenu(folder, hand = false) {
+  /** @type {TreeAction[]} */
+  const actions = [{ label: "Upload", run: () => chooseUpload(folder) }];
+  if (hand) actions.push({ label: "Delete", run: () => void deleteSideFolder(folder) });
+  return treeMenuButton(`Actions for ${folder}`, actions);
 }
 
 /**
@@ -1155,6 +1158,7 @@ function renderSide(side) {
     heading,
     treeMenuButton(`Actions for Side Directory ${leaf}`, [
       { label: "Upload", run: () => chooseUpload(side.directory) },
+      { label: "Delete", run: () => void deleteSideFolder(side.directory) },
       { label: "Remove", run: () => void removeSideDirectory(side.directory) },
     ]),
   );
@@ -1194,6 +1198,33 @@ async function removeSideDirectory(directory) {
     if (listedAgain) status.textContent = `Removed ${leaf}.`;
   } catch (cause) {
     status.textContent = `Could not remove: ${describe(cause)}`;
+  }
+}
+
+/**
+ * Deletes `directory` and everything inside it. A confirmation names the
+ * folder and says the contents go. An open file inside it keeps its tab,
+ * with a red line through the title. A forgotten Side Directory is not
+ * listed again.
+ * @param {string} directory
+ */
+async function deleteSideFolder(directory) {
+  const leaf = directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+  if (!window.confirm(folderDeleteConfirmation(leaf))) return;
+  const status = element("tree-status");
+  try {
+    const response = await request(`/api/files?path=${encodeURIComponent(directory)}`, {
+      method: "DELETE",
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()).trim() || `The server answered ${response.status}`);
+    }
+    missingTextPaths = [...folderDeleted(openTextTabs, missingTextPaths, directory)];
+    const listedAgain = await refreshTree();
+    if (listedAgain) status.textContent = `Deleted ${leaf}.`;
+    redrawTextTabs();
+  } catch (cause) {
+    status.textContent = `Could not delete: ${describe(cause)}`;
   }
 }
 

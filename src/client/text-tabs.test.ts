@@ -4,6 +4,8 @@ import {
   closeTextTab,
   drawnTextTabs,
   fileDeleted,
+  folderDeleteConfirmation,
+  folderDeleted,
   openTextTab,
   renameTextTab,
   fileReturned,
@@ -253,5 +255,33 @@ describe("renaming an open file", () => {
 
     expect(textTabsOnShow(open, "other.md")).toEqual(["/side/renamed.txt", "src/main.py"]);
     expect(textTabsOnShow(open, "work.md")).toEqual(["/side/renamed.txt", "src/main.py"]);
+  });
+});
+
+describe("deleting a folder", () => {
+  it("names the folder and says the contents are removed", () => {
+    expect(folderDeleteConfirmation("docs")).toBe(
+      "Delete “docs”? The folder and everything inside it are removed.",
+    );
+  });
+
+  it("marks an open file inside the folder and leaves a file outside it", () => {
+    const open = openTextTab([], undefined, "/side/docs/note.txt", "side");
+    const withOutside = openTextTab(open, undefined, "/side/stay.txt", "side");
+    const missing = folderDeleted(withOutside, [], "/side/docs");
+
+    expect(drawnTextTabs(withOutside, undefined, missing, new Map())).toEqual([
+      { path: "/side/docs/note.txt", marked: true, body: "The file is not there." },
+      { path: "/side/stay.txt", marked: false },
+    ]);
+  });
+
+  it("marks an open file when the Side Directory root is deleted", () => {
+    const open = openTextTab([], undefined, "/side/note.txt", "side");
+    const missing = folderDeleted(open, [], "/side");
+
+    expect(drawnTextTabs(open, undefined, missing, new Map())).toEqual([
+      { path: "/side/note.txt", marked: true, body: "The file is not there." },
+    ]);
   });
 });

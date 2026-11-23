@@ -4376,6 +4376,107 @@ describe("renaming, uploading, and downloading a Side Directory file", () => {
   });
 });
 
+describe("deleting a folder in a Side Directory", () => {
+  it("removes the folder and everything inside it, and leaves a Served Directory folder", async () => {
+    const server = await serve({ "notes/plain.txt": "n\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const docs = join(side, "docs");
+    await mkdir(docs);
+    await writeFile(join(docs, "note.txt"), "beside\n", "utf8");
+    await writeFile(join(side, "stay.txt"), "stay\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const removed = await removeFile(server, docs);
+
+    expect(removed.status).toBe(204);
+    await expect(readFile(join(docs, "note.txt"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(side, "stay.txt"), "utf8")).toBe("stay\n");
+    expect(await readFile(join(server.directory, "notes/plain.txt"), "utf8")).toBe("n\n");
+    expect((await removeFile(server, "notes")).status).toBe(404);
+    expect(await readFile(join(server.directory, "notes/plain.txt"), "utf8")).toBe("n\n");
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [
+        {
+          kind: "directory",
+          name: "notes",
+          path: "notes",
+          children: [{ kind: "text", name: "plain.txt", path: "notes/plain.txt" }],
+        },
+      ],
+      sides: [
+        {
+          directory: side,
+          entries: [{ kind: "text", name: "stay.txt", path: join(side, "stay.txt") }],
+        },
+      ],
+    });
+  });
+
+  it("forgets a deleted Side Directory, and does not bring it back when the path is created again", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const inner = join(side, "inner");
+    await mkdir(inner);
+    await writeFile(join(inner, "note.txt"), "beside\n", "utf8");
+    await writeFile(join(side, "stay.txt"), "stay\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+    expect((await post(server, "/api/side-directories", { path: inner })).status).toBe(201);
+
+    expect((await removeFile(server, side)).status).toBe(204);
+
+    await expect(readFile(join(side, "stay.txt"), "utf8")).rejects.toThrow();
+    await mkdir(inner, { recursive: true });
+    await writeFile(join(inner, "note.txt"), "again\n", "utf8");
+    const again = await restart(server);
+    expect(await (await get(again, "/api/tree")).json()).toEqual({
+      directory: again.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [],
+    });
+    expect(
+      (await get(again, `/api/text?path=${encodeURIComponent(join(inner, "note.txt"))}`)).status,
+    ).toBe(400);
+  });
+
+  it("writes a deleted file back without restoring the forgotten Side Directory", async () => {
+    const server = await serve();
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const note = join(side, "nested", "note.txt");
+    await mkdir(join(side, "nested"));
+    await writeFile(note, "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+    expect((await removeFile(server, side)).status).toBe(204);
+
+    const saved = await post(server, "/api/text", { path: note, text: "back\n" });
+
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ path: note });
+    expect(await readFile(note, "utf8")).toBe("back\n");
+    expect(await (await get(server, "/api/tree")).json()).toMatchObject({ sides: [] });
+  });
+
+  it("refuses to rename a folder", async () => {
+    const server = await serve({ "notes/plain.txt": "n\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const docs = join(side, "docs");
+    await mkdir(docs);
+    await writeFile(join(docs, "note.txt"), "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const renamed = await post(server, "/api/files/rename", {
+      from: docs,
+      to: join(side, "papers"),
+    });
+    const served = await post(server, "/api/files/rename", { from: "notes", to: "pages" });
+
+    expect(renamed.status).toBe(404);
+    expect(served.status).toBe(404);
+    expect(await readFile(join(docs, "note.txt"), "utf8")).toBe("beside\n");
+    expect(await readFile(join(server.directory, "notes/plain.txt"), "utf8")).toBe("n\n");
+  });
+});
+
 describe("text files", () => {
   const writer = [
     "```bash id=write",

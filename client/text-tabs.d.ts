@@ -49,6 +49,14 @@ export function fileDeleted(
   path: string,
 ): { open: readonly TextTab[]; missing: readonly string[] };
 
+export function folderDeleteConfirmation(name: string): string;
+
+export function folderDeleted(
+  open: readonly TextTab[],
+  missing: readonly string[],
+  directory: string,
+): readonly string[];
+
 export function sideDirectoriesGone(
   open: readonly TextTab[],
   missing: readonly string[],

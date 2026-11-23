@@ -103,6 +103,28 @@ function pathInside(directory, path) {
 }
 
 /**
+ * The question asked before a folder in a Side Directory is deleted.
+ * @param {string} name
+ * @returns {string}
+ */
+export function folderDeleteConfirmation(name) {
+  return `Delete “${name}”? The folder and everything inside it are removed.`;
+}
+
+/**
+ * A folder in a Side Directory was deleted. An open file inside it is
+ * missing, and draws the same red line as a deleted file. A file outside
+ * that folder stays unmarked.
+ * @param {readonly TextTab[]} open
+ * @param {readonly string[]} missing
+ * @param {string} directory
+ * @returns {readonly string[]}
+ */
+export function folderDeleted(open, missing, directory) {
+  return sideDirectoriesGone(open, missing, [directory]);
+}
+
+/**
  * Side Directory folders that are gone. An open file inside one is missing,
  * and draws the same red line as a file that was deleted. A directory the
  * user removed is not named here, so those tabs stay unmarked.

@@ -24,8 +24,8 @@
  * other listings still draw.
  */
 
-import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { within } from "../util/paths.js";
 import { OWNER_FILE, mkdirOwner, protectOwner } from "../util/owner.js";
@@ -41,6 +41,13 @@ import { type ReadText, type WrittenText, readTextFile, writeTextFile } from "./
 /** Where the set is written: beside the journals, not inside one of them. */
 const SET_FILE = join(".octo", "side-directories.json");
 
+/**
+ * Side Directories a folder delete forgot. A Save may write a file back under
+ * one of them. They are not listed, and creating the folder again does not
+ * put them back in the set.
+ */
+const FORGOTTEN_FILE = join(".octo", "side-directories-forgotten.json");
+
 /** The set of Side Directories for one Served Directory. */
 export interface SideDirectorySet {
   list(): readonly string[];
@@ -52,6 +59,8 @@ export interface SideDirectorySet {
   renameFile(from: string, to: string): Promise<SideRenamed>;
   storeFile(name: string, bytes: Buffer): Promise<SideStored>;
   readFile(name: string): Promise<SideRead>;
+  /** Removes a folder in a Side Directory, and everything inside it. */
+  deleteDirectory(name: string): Promise<DeletedSideFolder>;
 }
 
 /** A rename inside a Side Directory, or a path that is not in one. */
@@ -62,6 +71,10 @@ export type SideStored = WorkspaceStored | { readonly kind: "outside" };
 
 /** A download inside a Side Directory, or a path that is not in one. */
 export type SideRead = WorkspaceRead | { readonly kind: "outside" };
+
+/** A folder removed from a Side Directory, or a path this delete does not own. */
+export type DeletedSideFolder =
+  { readonly kind: "deleted"; readonly directory: string } | { readonly kind: "outside" };
 
 /** How naming a Side Directory went. */
 export type AddedSideDirectory =
@@ -76,6 +89,7 @@ export type RemovedSideDirectory =
   | { readonly kind: "refused"; readonly status: 400 | 404; readonly problem: string };
 
 const setFile = (servedDirectory: string) => join(servedDirectory, SET_FILE);
+const forgottenFile = (servedDirectory: string) => join(servedDirectory, FORGOTTEN_FILE);
 
 async function readSet(servedDirectory: string): Promise<string[]> {
   let text: string;
@@ -94,6 +108,29 @@ async function readSet(servedDirectory: string): Promise<string[]> {
 
 async function writeSet(servedDirectory: string, directories: readonly string[]): Promise<void> {
   const file = setFile(servedDirectory);
+  await mkdirOwner(join(servedDirectory, ".octo"));
+  await writeFile(file, `${JSON.stringify(directories)}\n`, { encoding: "utf8", mode: OWNER_FILE });
+  await protectOwner(file);
+}
+
+async function readForgotten(servedDirectory: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readFile(forgottenFile(servedDirectory), "utf8");
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw cause;
+  }
+  const parsed = JSON.parse(text) as unknown;
+  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) return [];
+  return parsed;
+}
+
+async function writeForgotten(
+  servedDirectory: string,
+  directories: readonly string[],
+): Promise<void> {
+  const file = forgottenFile(servedDirectory);
   await mkdirOwner(join(servedDirectory, ".octo"));
   await writeFile(file, `${JSON.stringify(directories)}\n`, { encoding: "utf8", mode: OWNER_FILE });
   await protectOwner(file);
@@ -204,9 +241,36 @@ function sideWorkspace(root: string): Workspace {
   return createWorkspace({ directory: root, renameNotebookFiles: true, includeHidden: true });
 }
 
+/**
+ * Writes `text` at `name` when `name` is a file under a Side Directory a
+ * folder delete forgot. Parent directories of that file are created. The
+ * set is not changed. Any other path is refused.
+ */
+async function writeRestoredText(
+  servedReal: string,
+  forgotten: readonly string[],
+  name: string,
+  text: string,
+): Promise<WrittenText> {
+  if (!isAbsolute(name)) return { kind: "invalid" };
+  const absolute = resolve(name);
+  const root = forgotten.find((directory) => within(directory, absolute));
+  if (root === undefined) return { kind: "invalid" };
+  if (
+    (await overlapsServed(servedReal, absolute)) ||
+    (await overlapsServed(servedReal, dirname(absolute)))
+  ) {
+    return { kind: "invalid" };
+  }
+  const written = await writeTextFile(root, relative(root, absolute).split(sep).join("/"), text);
+  if (written.kind === "saved") return { kind: "saved", path: absolute };
+  return written;
+}
+
 /** The set stored for `servedDirectory`, or an empty one when none has been named. */
 export async function openSideDirectorySet(servedDirectory: string): Promise<SideDirectorySet> {
   const directories = await readSet(servedDirectory);
+  const forgotten = await readForgotten(servedDirectory);
   const servedReal = await realpath(servedDirectory);
   return {
     list: () => directories,
@@ -244,12 +308,12 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const servedWrite = await writeTextFile(servedDirectory, name, text);
       if (servedWrite.kind !== "invalid") return servedWrite;
       const side = sideFile(directories, name);
-      if (side === undefined || (await overlapsServed(servedReal, side.absolute))) {
-        return { kind: "invalid" };
+      if (side !== undefined && !(await overlapsServed(servedReal, side.absolute))) {
+        const written = await writeTextFile(side.root, side.relativePath, text);
+        if (written.kind === "saved") return { kind: "saved", path: side.absolute };
+        return written;
       }
-      const written = await writeTextFile(side.root, side.relativePath, text);
-      if (written.kind === "saved") return { kind: "saved", path: side.absolute };
-      return written;
+      return writeRestoredText(servedReal, forgotten, name, text);
     },
     async renameFile(from: string, to: string): Promise<SideRenamed> {
       const source = sideFile(directories, from);
@@ -281,6 +345,36 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const read = await sideWorkspace(side.root).readFile(side.relativePath);
       if (read.kind !== "file") return read;
       return { ...read, path: join(side.root, read.path) };
+    },
+    async deleteDirectory(name: string): Promise<DeletedSideFolder> {
+      if (!isAbsolute(name)) return { kind: "outside" };
+      let directory: string;
+      try {
+        directory = await realpath(name);
+      } catch (cause) {
+        const code = (cause as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+          return { kind: "outside" };
+        }
+        throw cause;
+      }
+      const info = await stat(directory);
+      if (!info.isDirectory()) return { kind: "outside" };
+      if (await overlapsServed(servedReal, directory)) return { kind: "outside" };
+      const inside = directories.some((root) => root === directory || within(root, directory));
+      if (!inside) return { kind: "outside" };
+      await rm(directory, { recursive: true });
+      const kept = directories.filter((root) => root !== directory && !within(directory, root));
+      const dropped = directories.filter((root) => !kept.includes(root));
+      if (kept.length !== directories.length) {
+        directories.splice(0, directories.length, ...kept);
+        await writeSet(servedDirectory, directories);
+        for (const root of dropped) {
+          if (!forgotten.includes(root)) forgotten.push(root);
+        }
+        await writeForgotten(servedDirectory, forgotten);
+      }
+      return { kind: "deleted", directory };
     },
   };
 }

@@ -623,6 +623,12 @@ async function deleteWorkspaceFile(
   name: string,
   response: ServerResponse,
 ): Promise<void> {
+  const folder = await served.sides.deleteDirectory(name);
+  if (folder.kind === "deleted") {
+    response.writeHead(204);
+    response.end();
+    return;
+  }
   const removed = await served.sessions.remove(name);
   switch (removed.kind) {
     case "running":

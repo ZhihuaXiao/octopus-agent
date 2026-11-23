@@ -4,12 +4,12 @@
 
 **Blocked by:** 09 — A deleted file keeps its tab
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The Side Directory root and any folder in its listing can be deleted, after a confirmation that names the folder and says the contents go
-- [ ] The folder and everything inside it are removed from disk
-- [ ] Any Side Directory whose real path was that folder, or inside it, is forgotten and does not return if the path is created again
-- [ ] Open tabs for files inside the deleted folder get the red line
-- [ ] Save restores the file only, and does not restore a forgotten Side Directory
-- [ ] The Served Directory does not gain folder delete
-- [ ] A folder cannot be renamed
+- [x] The Side Directory root and any folder in its listing can be deleted, after a confirmation that names the folder and says the contents go
+- [x] The folder and everything inside it are removed from disk
+- [x] Any Side Directory whose real path was that folder, or inside it, is forgotten and does not return if the path is created again
+- [x] Open tabs for files inside the deleted folder get the red line
+- [x] Save restores the file only, and does not restore a forgotten Side Directory
+- [x] The Served Directory does not gain folder delete
+- [x] A folder cannot be renamed
