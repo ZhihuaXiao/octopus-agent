@@ -4435,8 +4435,10 @@ describe("deleting a folder in a Side Directory", () => {
       sides: [],
     });
     expect(
-      (await get(again, `/api/text?path=${encodeURIComponent(join(inner, "note.txt"))}`)).status,
-    ).toBe(400);
+      await (
+        await get(again, `/api/text?path=${encodeURIComponent(join(inner, "note.txt"))}`)
+      ).json(),
+    ).toEqual({ path: join(inner, "note.txt"), text: "again\n" });
   });
 
   it("writes a deleted file back without restoring the forgotten Side Directory", async () => {
@@ -4447,13 +4449,43 @@ describe("deleting a folder in a Side Directory", () => {
     await writeFile(note, "beside\n", "utf8");
     expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
     expect((await removeFile(server, side)).status).toBe(204);
+    expect((await get(server, `/api/text?path=${encodeURIComponent(note)}`)).status).toBe(404);
 
     const saved = await post(server, "/api/text", { path: note, text: "back\n" });
 
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual({ path: note });
     expect(await readFile(note, "utf8")).toBe("back\n");
+    expect(await (await get(server, `/api/text?path=${encodeURIComponent(note)}`)).json()).toEqual({
+      path: note,
+      text: "back\n",
+    });
     expect(await (await get(server, "/api/tree")).json()).toMatchObject({ sides: [] });
+  });
+
+  it("refuses to delete a Side Directory that contains the Served Directory", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "project");
+    await mkdir(project, { recursive: true });
+    await writeFile(join(project, "inside.txt"), "in\n", "utf8");
+    await writeFile(join(wide, "loose.txt"), "loose\n", "utf8");
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const removed = await removeFile(server, wide);
+
+    expect(removed.status).toBe(400);
+    expect(await removed.text()).toBe("That folder contains the Served Directory.\n");
+    expect(await readFile(join(project, "inside.txt"), "utf8")).toBe("in\n");
+    expect(await readFile(join(wide, "loose.txt"), "utf8")).toBe("loose\n");
+    expect(await (await get(server, "/api/tree")).json()).toMatchObject({
+      sides: [{ directory: wide }],
+    });
   });
 
   it("refuses to rename a folder", async () => {

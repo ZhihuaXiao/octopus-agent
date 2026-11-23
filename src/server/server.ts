@@ -629,6 +629,10 @@ async function deleteWorkspaceFile(
     response.end();
     return;
   }
+  if (folder.kind === "refused") {
+    reply(response, 400, `${folder.problem}\n`);
+    return;
+  }
   const removed = await served.sessions.remove(name);
   switch (removed.kind) {
     case "running":

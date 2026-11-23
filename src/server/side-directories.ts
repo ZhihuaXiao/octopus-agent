@@ -74,7 +74,9 @@ export type SideRead = WorkspaceRead | { readonly kind: "outside" };
 
 /** A folder removed from a Side Directory, or a path this delete does not own. */
 export type DeletedSideFolder =
-  { readonly kind: "deleted"; readonly directory: string } | { readonly kind: "outside" };
+  | { readonly kind: "deleted"; readonly directory: string }
+  | { readonly kind: "outside" }
+  | { readonly kind: "refused"; readonly problem: string };
 
 /** How naming a Side Directory went. */
 export type AddedSideDirectory =
@@ -242,6 +244,23 @@ function sideWorkspace(root: string): Workspace {
 }
 
 /**
+ * Reads `name` when it is a file under a Side Directory a folder delete
+ * forgot. A file that is not there is absent, so the page can say so.
+ * Any other path is refused.
+ */
+async function readRestoredText(
+  servedReal: string,
+  forgotten: readonly string[],
+  name: string,
+): Promise<ReadText> {
+  const placed = await restoredFile(servedReal, forgotten, name);
+  if (placed === undefined) return { kind: "invalid" };
+  const read = await readTextFile(placed.root, placed.relativePath);
+  if (read.kind === "text") return { kind: "text", path: placed.absolute, text: read.text };
+  return read;
+}
+
+/**
  * Writes `text` at `name` when `name` is a file under a Side Directory a
  * folder delete forgot. Parent directories of that file are created. The
  * set is not changed. Any other path is refused.
@@ -252,19 +271,35 @@ async function writeRestoredText(
   name: string,
   text: string,
 ): Promise<WrittenText> {
-  if (!isAbsolute(name)) return { kind: "invalid" };
+  const placed = await restoredFile(servedReal, forgotten, name);
+  if (placed === undefined) return { kind: "invalid" };
+  const written = await writeTextFile(placed.root, placed.relativePath, text);
+  if (written.kind === "saved") return { kind: "saved", path: placed.absolute };
+  return written;
+}
+
+/**
+ * A file under a forgotten Side Directory, when `name` is not a way into the
+ * Served Directory. Anything else is not restored.
+ */
+async function restoredFile(
+  servedReal: string,
+  forgotten: readonly string[],
+  name: string,
+): Promise<
+  { readonly root: string; readonly relativePath: string; readonly absolute: string } | undefined
+> {
+  if (!isAbsolute(name)) return undefined;
   const absolute = resolve(name);
   const root = forgotten.find((directory) => within(directory, absolute));
-  if (root === undefined) return { kind: "invalid" };
+  if (root === undefined) return undefined;
   if (
     (await overlapsServed(servedReal, absolute)) ||
     (await overlapsServed(servedReal, dirname(absolute)))
   ) {
-    return { kind: "invalid" };
+    return undefined;
   }
-  const written = await writeTextFile(root, relative(root, absolute).split(sep).join("/"), text);
-  if (written.kind === "saved") return { kind: "saved", path: absolute };
-  return written;
+  return { root, absolute, relativePath: relative(root, absolute).split(sep).join("/") };
 }
 
 /** The set stored for `servedDirectory`, or an empty one when none has been named. */
@@ -297,12 +332,12 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const servedRead = await readTextFile(servedDirectory, name);
       if (servedRead.kind !== "invalid") return servedRead;
       const side = sideFile(directories, name);
-      if (side === undefined || (await overlapsServed(servedReal, side.absolute))) {
-        return { kind: "invalid" };
+      if (side !== undefined && !(await overlapsServed(servedReal, side.absolute))) {
+        const read = await readTextFile(side.root, side.relativePath);
+        if (read.kind === "text") return { kind: "text", path: side.absolute, text: read.text };
+        return read;
       }
-      const read = await readTextFile(side.root, side.relativePath);
-      if (read.kind === "text") return { kind: "text", path: side.absolute, text: read.text };
-      return read;
+      return readRestoredText(servedReal, forgotten, name);
     },
     async writeText(name: string, text: string): Promise<WrittenText> {
       const servedWrite = await writeTextFile(servedDirectory, name, text);
@@ -360,6 +395,9 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       }
       const info = await stat(directory);
       if (!info.isDirectory()) return { kind: "outside" };
+      if (directory === servedReal || within(directory, servedReal)) {
+        return { kind: "refused", problem: "That folder contains the Served Directory." };
+      }
       if (await overlapsServed(servedReal, directory)) return { kind: "outside" };
       const inside = directories.some((root) => root === directory || within(root, directory));
       if (!inside) return { kind: "outside" };
