@@ -8,7 +8,7 @@
  * a second browser, see the same directories. A text file is read and written
  * when its path resolves inside the Served Directory or inside one of these,
  * and refused when it resolves in neither. Renaming a file, uploading one,
- * and downloading one follow that same boundary.
+ * downloading one, and deleting one follow that same boundary.
  *
  * The Served Directory, anything inside it, a missing path, and a file are
  * refused. A parent of the Served Directory is allowed, however wide. A path
@@ -33,6 +33,7 @@ import {
   type RenamedFile,
   type Workspace,
   type WorkspaceRead,
+  type WorkspaceRemoved,
   type WorkspaceStored,
   createWorkspace,
 } from "../workspace/workspace.js";
@@ -59,6 +60,8 @@ export interface SideDirectorySet {
   renameFile(from: string, to: string): Promise<SideRenamed>;
   storeFile(name: string, bytes: Buffer): Promise<SideStored>;
   readFile(name: string): Promise<SideRead>;
+  /** Removes a file in a Side Directory. A folder is not this. */
+  deleteFile(name: string): Promise<SideRemovedFile>;
   /** Removes a folder in a Side Directory, and everything inside it. */
   deleteDirectory(name: string): Promise<DeletedSideFolder>;
 }
@@ -71,6 +74,9 @@ export type SideStored = WorkspaceStored | { readonly kind: "outside" };
 
 /** A download inside a Side Directory, or a path that is not in one. */
 export type SideRead = WorkspaceRead | { readonly kind: "outside" };
+
+/** A file removed from a Side Directory, or a path this delete does not own. */
+export type SideRemovedFile = WorkspaceRemoved | { readonly kind: "outside" };
 
 /** A folder removed from a Side Directory, or a path this delete does not own. */
 export type DeletedSideFolder =
@@ -154,6 +160,33 @@ async function overlapsServed(servedReal: string, absolute: string): Promise<boo
     throw cause;
   }
 }
+
+/**
+ * Whether `absolute` names the Served Directory or a path inside it. A name
+ * that is not on disk yet is judged by the nearest ancestor that is, so a
+ * new file cannot follow a symbolic link into the omitted project.
+ */
+async function reachesServed(servedReal: string, absolute: string): Promise<boolean> {
+  let current = absolute;
+  for (;;) {
+    try {
+      const real = await realpath(current);
+      return real === servedReal || within(servedReal, real);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+        const parent = dirname(current);
+        if (parent === current) return false;
+        current = parent;
+        continue;
+      }
+      if (code === "EACCES" || code === "EPERM") return false;
+      throw cause;
+    }
+  }
+}
+
+const INSIDE_SERVED = "That path is inside the Served Directory.";
 
 /**
  * The real file `name` names inside one Side Directory. A relative path is a
@@ -293,12 +326,7 @@ async function restoredFile(
   const absolute = resolve(name);
   const root = forgotten.find((directory) => within(directory, absolute));
   if (root === undefined) return undefined;
-  if (
-    (await overlapsServed(servedReal, absolute)) ||
-    (await overlapsServed(servedReal, dirname(absolute)))
-  ) {
-    return undefined;
-  }
+  if (await reachesServed(servedReal, absolute)) return undefined;
   return { root, absolute, relativePath: relative(root, absolute).split(sep).join("/") };
 }
 
@@ -343,7 +371,7 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
       const servedWrite = await writeTextFile(servedDirectory, name, text);
       if (servedWrite.kind !== "invalid") return servedWrite;
       const side = sideFile(directories, name);
-      if (side !== undefined && !(await overlapsServed(servedReal, side.absolute))) {
+      if (side !== undefined && !(await reachesServed(servedReal, side.absolute))) {
         const written = await writeTextFile(side.root, side.relativePath, text);
         if (written.kind === "saved") return { kind: "saved", path: side.absolute };
         return written;
@@ -353,12 +381,18 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
     async renameFile(from: string, to: string): Promise<SideRenamed> {
       const source = sideFile(directories, from);
       if (source === undefined) return { kind: "outside" };
+      if (await reachesServed(servedReal, source.absolute)) {
+        return { kind: "invalid", problem: INSIDE_SERVED };
+      }
       const target = sideFile(directories, to);
       if (target === undefined || target.root !== source.root) {
         return {
           kind: "invalid",
           problem: `The new name must be a file under ${source.root}.`,
         };
+      }
+      if (await reachesServed(servedReal, target.absolute)) {
+        return { kind: "invalid", problem: INSIDE_SERVED };
       }
       const renamed = await sideWorkspace(source.root).renameFile(
         source.relativePath,
@@ -370,6 +404,9 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
     async storeFile(name: string, bytes: Buffer): Promise<SideStored> {
       const side = sideFile(directories, name);
       if (side === undefined) return { kind: "outside" };
+      if (await reachesServed(servedReal, side.absolute)) {
+        return { kind: "invalid", problem: INSIDE_SERVED };
+      }
       const stored = await sideWorkspace(side.root).storeFile(side.relativePath, bytes);
       if (stored.kind !== "saved" && stored.kind !== "exists") return stored;
       return { ...stored, path: join(side.root, stored.path) };
@@ -377,9 +414,18 @@ export async function openSideDirectorySet(servedDirectory: string): Promise<Sid
     async readFile(name: string): Promise<SideRead> {
       const side = sideFile(directories, name);
       if (side === undefined) return { kind: "outside" };
+      if (await reachesServed(servedReal, side.absolute)) return { kind: "invalid" };
       const read = await sideWorkspace(side.root).readFile(side.relativePath);
       if (read.kind !== "file") return read;
       return { ...read, path: join(side.root, read.path) };
+    },
+    async deleteFile(name: string): Promise<SideRemovedFile> {
+      const side = sideFile(directories, name);
+      if (side === undefined) return { kind: "outside" };
+      if (await reachesServed(servedReal, side.absolute)) {
+        return { kind: "invalid", problem: INSIDE_SERVED };
+      }
+      return sideWorkspace(side.root).removeFile(side.relativePath);
     },
     async deleteDirectory(name: string): Promise<DeletedSideFolder> {
       if (!isAbsolute(name)) return { kind: "outside" };

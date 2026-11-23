@@ -70,7 +70,11 @@ export function drawnTextTabs(
   drafts: ReadonlyMap<string, string>,
 ): readonly DrawnTextTab[];
 
-export function fileReturned(missing: readonly string[], path: string): readonly string[];
+export function fileReturned(
+  missing: readonly string[],
+  path: string,
+  drafts?: ReadonlyMap<string, string>,
+): readonly string[];
 
 export function saveTextTab(
   open: readonly TextTab[],

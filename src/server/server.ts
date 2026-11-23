@@ -633,6 +633,21 @@ async function deleteWorkspaceFile(
     reply(response, 400, `${folder.problem}\n`);
     return;
   }
+  const sideRemoved = await served.sides.deleteFile(name);
+  if (sideRemoved.kind !== "outside") {
+    switch (sideRemoved.kind) {
+      case "removed":
+        response.writeHead(204);
+        response.end();
+        return;
+      case "absent":
+        notFound(response);
+        return;
+      case "invalid":
+        reply(response, 400, `${sideRemoved.problem}\n`);
+        return;
+    }
+  }
   const removed = await served.sessions.remove(name);
   switch (removed.kind) {
     case "running":

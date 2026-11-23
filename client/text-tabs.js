@@ -194,13 +194,16 @@ function parentDirectories(file) {
  */
 
 /**
- * The file at `path` is on disk again. Its line clears. Another missing
- * file stays marked. A draft, if the caller still holds one, is left alone.
+ * The file at `path` is on disk again. With no draft, its line clears.
+ * A draft keeps the line until Save. Another missing file stays marked.
+ * The draft itself is left alone.
  * @param {readonly string[]} missing
  * @param {string} path
+ * @param {ReadonlyMap<string, string>} [drafts]
  * @returns {readonly string[]}
  */
-export function fileReturned(missing, path) {
+export function fileReturned(missing, path, drafts) {
+  if (drafts !== undefined && drafts.has(path)) return missing;
   if (!missing.includes(path)) return missing;
   return missing.filter((item) => item !== path);
 }

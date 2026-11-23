@@ -3746,6 +3746,40 @@ describe("a Side Directory", () => {
     expect(await readFile(secret, "utf8")).toBe("secret\n");
   });
 
+  it("does not follow a symbolic link into the Served Directory when saving a file that is not on disk yet", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "nest", "project");
+    await mkdir(project, { recursive: true });
+    const secret = join(project, "secret.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    const standIn = join(wide, "nest", "stand-in");
+    await symlink(project, standIn);
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const planted = await post(server, "/api/text", {
+      path: join(standIn, "planted.txt"),
+      text: "changed\n",
+    });
+    const nested = await post(server, "/api/text", {
+      path: join(standIn, "fresh", "planted.txt"),
+      text: "changed\n",
+    });
+
+    expect(planted.status).toBe(400);
+    expect(nested.status).toBe(400);
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
+    await expect(readFile(join(project, "planted.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(project, "fresh", "planted.txt"), "utf8")).rejects.toThrow();
+    expect(await readdir(project)).not.toContain("fresh");
+    expect(await readdir(project)).not.toContain("planted.txt");
+  });
+
   it("takes a Side Directory off the sidebar and leaves its files on disk", async () => {
     const server = await serve({ "inside.txt": "in\n" });
     const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
@@ -4373,6 +4407,141 @@ describe("renaming, uploading, and downloading a Side Directory file", () => {
 
     expect((await upload(server, ".env", "KEY=1\n")).status).toBe(400);
     await expect(readFile(join(server.directory, ".env"), "utf8")).rejects.toThrow();
+  });
+
+  it("refuses to rename a file inside the Served Directory through its parent", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "project");
+    await mkdir(project, { recursive: true });
+    const secret = join(project, "secret.txt");
+    const loose = join(wide, "loose.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    await writeFile(loose, "loose\n", "utf8");
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const inside = await post(server, "/api/files/rename", {
+      from: secret,
+      to: join(project, "renamed.txt"),
+    });
+    const outward = await post(server, "/api/files/rename", {
+      from: secret,
+      to: join(wide, "taken.txt"),
+    });
+    const inward = await post(server, "/api/files/rename", {
+      from: loose,
+      to: join(project, "stolen.txt"),
+    });
+
+    expect(inside.status).toBe(400);
+    expect(outward.status).toBe(400);
+    expect(inward.status).toBe(400);
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
+    expect(await readFile(loose, "utf8")).toBe("loose\n");
+    await expect(readFile(join(project, "renamed.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(wide, "taken.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(project, "stolen.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("refuses to upload a file inside the Served Directory through its parent", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "project");
+    await mkdir(project, { recursive: true });
+    const secret = join(project, "secret.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const planted = await upload(server, join(project, "planted.txt"), "nope\n");
+    const nested = await upload(server, join(project, "inner", "planted.txt"), "nope\n");
+
+    expect(planted.status).toBe(400);
+    expect(nested.status).toBe(400);
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
+    await expect(readFile(join(project, "planted.txt"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(project, "inner", "planted.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("refuses to download a file inside the Served Directory through its parent", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "project");
+    await mkdir(project, { recursive: true });
+    const secret = join(project, "secret.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const response = await download(server, secret);
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toBe("secret\n");
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
+  });
+
+  it("refuses to delete a file inside the Served Directory through its parent", async () => {
+    const wide = await realpath(await mkdtemp(join(tmpdir(), "octo-wide-")));
+    const project = join(wide, "project");
+    await mkdir(join(project, "inner"), { recursive: true });
+    const secret = join(project, "secret.txt");
+    const deeper = join(project, "inner", "deeper.txt");
+    const loose = join(wide, "loose.txt");
+    await writeFile(secret, "secret\n", "utf8");
+    await writeFile(deeper, "deeper\n", "utf8");
+    await writeFile(loose, "loose\n", "utf8");
+    const server = await startServer({
+      port: 0,
+      directory: project,
+      agent: unusedAgent().create,
+    });
+    running.push(server);
+    expect((await post(server, "/api/side-directories", { path: wide })).status).toBe(201);
+
+    const removed = await removeFile(server, secret);
+    const nested = await removeFile(server, deeper);
+    const kept = await removeFile(server, loose);
+
+    expect(removed.status).toBe(400);
+    expect(nested.status).toBe(400);
+    expect(kept.status).toBe(204);
+    expect(await readFile(secret, "utf8")).toBe("secret\n");
+    expect(await readFile(deeper, "utf8")).toBe("deeper\n");
+    await expect(readFile(loose, "utf8")).rejects.toThrow();
+  });
+});
+
+describe("deleting a file in a Side Directory", () => {
+  it("removes that file and leaves the Served Directory file", async () => {
+    const server = await serve({ "inside.txt": "in\n" });
+    const side = await realpath(await mkdtemp(join(tmpdir(), "octo-side-")));
+    const note = join(side, "note.txt");
+    await writeFile(note, "beside\n", "utf8");
+    expect((await post(server, "/api/side-directories", { path: side })).status).toBe(201);
+
+    const removed = await removeFile(server, note);
+
+    expect(removed.status).toBe(204);
+    await expect(readFile(note, "utf8")).rejects.toThrow();
+    expect(await readFile(join(server.directory, "inside.txt"), "utf8")).toBe("in\n");
+    expect(await (await get(server, "/api/tree")).json()).toEqual({
+      directory: server.directory,
+      entries: [{ kind: "text", name: "inside.txt", path: "inside.txt" }],
+      sides: [{ directory: side, entries: [] }],
+    });
   });
 });
 

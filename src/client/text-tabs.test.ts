@@ -233,6 +233,21 @@ describe("a deleted file", () => {
     ]);
   });
 
+  it("keeps the line when the file is listed again and the tab still holds a draft", () => {
+    const open = openTextTab([], "work.md", "/side/notes.txt", "side");
+    const drafts = new Map([["/side/notes.txt", "kept\n"]]);
+    const missing = fileReturned(["/side/notes.txt"], "/side/notes.txt", drafts);
+
+    expect(drawnTextTabs(open, "work.md", missing, drafts)).toEqual([
+      {
+        path: "/side/notes.txt",
+        marked: true,
+        body: "The file is not there.",
+        draft: "kept\n",
+      },
+    ]);
+  });
+
   it("does not open a marked tab when the deleted Notebook was not a text tab", () => {
     const open = openTextTab([], "work.md", "src/app.py", "served");
     const deleted = fileDeleted(open, [], "work.md");

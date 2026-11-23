@@ -1760,8 +1760,9 @@ function collectTreePaths(nodes, into) {
 
 /**
  * A Side Directory whose folder disappeared marks the open files inside it.
- * A file the listing shows again is no longer missing. Removing a Side
- * Directory does not mark its tabs.
+ * A file the listing shows again is no longer missing when its tab holds no
+ * draft. A draft keeps the line until Save. Removing a Side Directory does
+ * not mark its tabs.
  * @param {FileTree} found
  * @returns {boolean}
  */
@@ -1780,7 +1781,7 @@ function syncMissingTextTabs(found) {
   }
   let missing = sideDirectoriesGone(openTextTabs, missingTextPaths, gone);
   for (const path of [...missing]) {
-    if (present.has(path)) missing = fileReturned(missing, path);
+    if (present.has(path)) missing = fileReturned(missing, path, fileDrafts);
   }
   const changed =
     missing.length !== missingTextPaths.length ||
@@ -5517,7 +5518,7 @@ async function showFile(path) {
     }
     const body = /** @type {{ path: string, text: string }} */ (await response.json());
     if (load !== fileLoad || openPane !== path || fileDrafts.has(path)) return;
-    const returned = fileReturned(missingTextPaths, path);
+    const returned = fileReturned(missingTextPaths, path, fileDrafts);
     if (returned !== missingTextPaths) {
       missingTextPaths = [...returned];
       renderSubtabs();
