@@ -618,8 +618,20 @@ let listed = [];
 /** @type {Set<string>} */
 const openFolders = new Set();
 
-/** Which Notebook's folders were last unfolded, so a refresh does not reopen one the reader closed. */
-let revealed = "";
+/** Whether the Served Directory's own listing is expanded. It starts collapsed. */
+let servedExpanded = false;
+
+/** Side Directory roots the reader has expanded, by real path. They start collapsed. */
+/** @type {Set<string>} */
+const openSideRoots = new Set();
+
+/** The tree last drawn, so expanding a directory redraws without asking the server again. */
+/** @type {FileTree | undefined} */
+let drawnTree;
+
+/** Actions for each directory menu button, so a right-click can open that same menu. */
+/** @type {WeakMap<HTMLButtonElement, TreeAction[]>} */
+const menuActions = new WeakMap();
 
 /**
  * The Notebooks in a tree, for naming a new one that does not collide.
@@ -633,19 +645,6 @@ function notebooksIn(nodes, into = []) {
     else if (node.kind === "directory") notebooksIn(node.children, into);
   }
   return into;
-}
-
-/**
- * Unfolds the folders that lead to `notebook`, so the one open can be seen.
- * @param {string} notebook
- */
-function reveal(notebook) {
-  const folders = notebook.split("/").slice(0, -1);
-  let prefix = "";
-  for (const name of folders) {
-    prefix += `${name}/`;
-    openFolders.add(prefix);
-  }
 }
 
 /**
@@ -679,6 +678,7 @@ function renderNodes(nodes, hand = false) {
           : renderNodes(node.children, hand)),
       );
       const summary = document.createElement("summary");
+      summary.dataset.row = node.path;
       const line = make("span", "tree-summary-line");
       line.append(make("span", "tree-folder-name", `${node.name}/`), folderMenu(node.path, hand));
       summary.append(line);
@@ -723,6 +723,7 @@ function renderNodes(nodes, hand = false) {
  */
 function treeRow(name, path, kind, home) {
   const row = make("div", "tree-row");
+  row.dataset.row = path;
   row.append(name, fileMenu(path, kind, home));
   return row;
 }
@@ -750,8 +751,13 @@ function closeTreeMenu() {
  * @param {HTMLButtonElement} anchor
  * @param {TreeAction[]} actions
  */
-function openTreeMenu(anchor, actions) {
-  if (menuOwner === anchor) {
+/**
+ * @param {HTMLButtonElement} anchor
+ * @param {TreeAction[]} actions
+ * @param {{ x: number, y: number }} [point] Where a right-click opened the menu.
+ */
+function openTreeMenu(anchor, actions, point) {
+  if (point === undefined && menuOwner === anchor) {
     closeTreeMenu();
     return;
   }
@@ -772,13 +778,25 @@ function openTreeMenu(anchor, actions) {
     }),
   );
   menu.hidden = false;
-  const rect = anchor.getBoundingClientRect();
   const menuRect = menu.getBoundingClientRect();
-  let left = rect.right - menuRect.width;
-  if (left < 8) left = 8;
-  let top = rect.bottom + 2;
-  if (top + menuRect.height > window.innerHeight - 8)
-    top = Math.max(8, rect.top - menuRect.height - 2);
+  let left;
+  let top;
+  if (point !== undefined) {
+    left = point.x;
+    top = point.y;
+    if (left + menuRect.width > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - menuRect.width - 8);
+    }
+    if (top + menuRect.height > window.innerHeight - 8)
+      top = Math.max(8, point.y - menuRect.height);
+  } else {
+    const rect = anchor.getBoundingClientRect();
+    left = rect.right - menuRect.width;
+    if (left < 8) left = 8;
+    top = rect.bottom + 2;
+    if (top + menuRect.height > window.innerHeight - 8)
+      top = Math.max(8, rect.top - menuRect.height - 2);
+  }
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   anchor.setAttribute("aria-expanded", "true");
@@ -797,6 +815,7 @@ function treeMenuButton(label, actions) {
   button.setAttribute("aria-label", label);
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
+  menuActions.set(button, actions);
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -813,7 +832,12 @@ function treeMenuButton(label, actions) {
 function folderMenu(folder, hand = false) {
   /** @type {TreeAction[]} */
   const actions = [{ label: "Upload", run: () => chooseUpload(folder) }];
-  if (hand) actions.push({ label: "Delete", run: () => void deleteSideFolder(folder) });
+  if (hand) {
+    actions.push(
+      { label: "Delete", run: () => void deleteSideFolder(folder) },
+      { label: "Open as Side Directory", run: () => void openAsSideDirectory(folder) },
+    );
+  }
   return treeMenuButton(`Actions for ${folder}`, actions);
 }
 
@@ -1120,20 +1144,63 @@ async function deleteTreeFile(path) {
 /** @param {FileTree} found */
 function drawTree(found) {
   closeTreeMenu();
+  drawnTree = found;
   listed = notebooksIn(found.entries);
-  if (asked !== "" && asked !== revealed) {
-    reveal(asked);
-    revealed = asked;
-  }
   element("directory").textContent = found.directory;
   const root = element("tree-root");
-  root.textContent = `${found.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? found.directory}/`;
+  const leaf = `${found.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? found.directory}/`;
+  root.textContent = leaf;
   root.title = found.directory;
   element("tree").replaceChildren(...renderNodes(found.entries));
+  applyServedExpanded();
   element("side-directories").replaceChildren(...(found.sides ?? []).map(renderSide));
   const empty = found.entries.length === 0 && (found.sides ?? []).length === 0;
   element("tree-status").textContent = empty ? "This folder is empty." : "";
   if (syncMissingTextTabs(found)) redrawTextTabs();
+}
+
+/** Shows or hides the Served Directory listing. The header stays either way. */
+function applyServedExpanded() {
+  element("tree").hidden = !servedExpanded;
+  const button = /** @type {HTMLButtonElement} */ (element("served-disclosure"));
+  const name = element("tree-root").textContent ?? "directory";
+  button.setAttribute("aria-expanded", servedExpanded ? "true" : "false");
+  button.setAttribute("aria-label", `${servedExpanded ? "Collapse" : "Expand"} ${name}`);
+}
+
+/** Expands or collapses the Served Directory listing. */
+function toggleServedExpanded() {
+  servedExpanded = !servedExpanded;
+  applyServedExpanded();
+}
+
+/**
+ * Expands or collapses one Side Directory and draws the tree again from the last listing.
+ * @param {string} directory
+ */
+function toggleSideRoot(directory) {
+  if (openSideRoots.has(directory)) openSideRoots.delete(directory);
+  else openSideRoots.add(directory);
+  if (drawnTree !== undefined) drawTree(drawnTree);
+}
+
+/**
+ * Adds `directory` as a Side Directory. The server then leaves that folder out of
+ * the wider listing. The new Side Directory starts collapsed.
+ * @param {string} directory
+ */
+async function openAsSideDirectory(directory) {
+  const leaf = directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+  const status = element("tree-status");
+  try {
+    await post("/api/side-directories", { path: directory });
+    openSideRoots.delete(directory);
+    const listedAgain = await refreshTree();
+    if (listedAgain) status.textContent = `Opened ${leaf}/ as a Side Directory.`;
+    if (storedSidebarStyle() === "switch") setSidebarShow("side");
+  } catch (cause) {
+    status.textContent = describe(cause);
+  }
 }
 
 /**
@@ -1149,29 +1216,72 @@ function drawTree(found) {
 function renderSide(side) {
   const block = make("section", "side-directory");
   const header = make("div", "side-directory-header");
-  const heading = make("h2", "tree-root");
+  header.dataset.row = side.directory;
+  const title = make("div", "sidebar-title");
   const leaf = side.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? side.directory;
+  const open = openSideRoots.has(side.directory);
+  const disclosure = make("button", "tree-disclosure");
+  disclosure.setAttribute("type", "button");
+  disclosure.setAttribute("aria-expanded", open ? "true" : "false");
+  disclosure.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${leaf}`);
+  disclosure.append(disclosureChevron());
+  disclosure.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleSideRoot(side.directory);
+  });
+  const heading = make("h2", "tree-root");
   heading.textContent = `${leaf}/`;
   heading.title = side.directory;
   heading.setAttribute("aria-label", `Side Directory ${leaf}`);
+  heading.addEventListener("click", () => toggleSideRoot(side.directory));
+  title.append(disclosure);
+  if ("problem" in side) {
+    const mark = make("span", "tree-problem-mark");
+    mark.title = side.problem;
+    mark.setAttribute("aria-label", side.problem);
+    title.append(mark);
+  }
+  title.append(heading);
   header.append(
-    heading,
+    title,
     treeMenuButton(`Actions for Side Directory ${leaf}`, [
       { label: "Upload", run: () => chooseUpload(side.directory) },
       { label: "Delete", run: () => void deleteSideFolder(side.directory) },
       { label: "Remove", run: () => void removeSideDirectory(side.directory) },
     ]),
   );
-  const list = make("ul", "tree");
-  if ("problem" in side) {
-    list.append(make("li", "tree-problem", side.problem));
-  } else {
-    const nodes = renderNodes(side.entries, true);
-    list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+  block.append(header);
+  if (open) {
+    const list = make("ul", "tree");
+    if ("problem" in side) {
+      list.append(make("li", "tree-problem", side.problem));
+    } else {
+      const nodes = renderNodes(side.entries, true);
+      list.append(...(nodes.length === 0 ? [make("li", "tree-empty", "Empty")] : nodes));
+    }
+    block.append(list);
   }
-  block.append(header, list);
   attachFolderDrop(block, side.directory);
   return block;
+}
+
+/** The chevron on a directory that can expand and collapse. */
+function disclosureChevron() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M4.2 2.2 L8.2 6 L4.2 9.8");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.6");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
 }
 
 /**
@@ -9858,12 +9968,14 @@ element("settings-button").addEventListener("click", () => {
   element("settings-button").setAttribute("aria-expanded", opening ? "true" : "false");
   if (!opening) {
     closeUISubmenu();
+    closeSidebarSubmenu();
   }
 });
 element("disconnect-button").addEventListener("click", () => void disconnect());
 element("menu-modes").addEventListener("click", () => void openModes());
 element("menu-models").addEventListener("click", () => void openModels());
 initUITheme();
+initSidebarStyle();
 element("home").addEventListener("click", () => {
   if (location.hash === "" || location.hash === "#") {
     showNotebook();
@@ -10089,13 +10201,35 @@ applyFoldersHidden(storedFoldersHidden());
 element("sidebar-toggle").addEventListener("click", () => {
   setFoldersHidden(!element("workspace").classList.contains("folders-hidden"));
 });
+/** @type {TreeAction[]} */
+const servedRootActions = [
+  { label: "Upload", run: () => chooseUpload("") },
+  { label: "Add a Side Directory", run: () => void nameSideDirectory() },
+];
+menuActions.set(/** @type {HTMLButtonElement} */ (element("tree-upload")), servedRootActions);
 element("tree-upload").addEventListener("click", (event) => {
   event.preventDefault();
   event.stopPropagation();
-  openTreeMenu(/** @type {HTMLButtonElement} */ (element("tree-upload")), [
-    { label: "Upload", run: () => chooseUpload("") },
-    { label: "Add a Side Directory", run: () => void nameSideDirectory() },
-  ]);
+  openTreeMenu(/** @type {HTMLButtonElement} */ (element("tree-upload")), servedRootActions);
+});
+element("served-disclosure").addEventListener("click", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  toggleServedExpanded();
+});
+element("tree-root").addEventListener("click", () => toggleServedExpanded());
+element("add-side-directory").addEventListener("click", () => void nameSideDirectory());
+element("sidebar").addEventListener("contextmenu", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const row = target.closest("[data-row]");
+  if (!(row instanceof HTMLElement)) return;
+  const button = row.querySelector(".tree-menu-button");
+  if (!(button instanceof HTMLButtonElement)) return;
+  const actions = menuActions.get(button);
+  if (actions === undefined) return;
+  event.preventDefault();
+  openTreeMenu(button, actions, { x: event.clientX, y: event.clientY });
 });
 element("sidebar").addEventListener("scroll", closeTreeMenu);
 attachFolderDrop(element("sidebar"), "");
@@ -10169,10 +10303,12 @@ function closeSettingsMenu() {
   element("settings-list").hidden = true;
   element("settings-button").setAttribute("aria-expanded", "false");
   closeUISubmenu();
+  closeSidebarSubmenu();
 }
 
 /** Opens the UI Style submenu, when it is closed. */
 function openUISubmenu() {
+  closeSidebarSubmenu();
   const list = document.getElementById("ui-styles-list");
   const btn = document.getElementById("menu-ui-style");
   if (list && btn) {
@@ -10188,6 +10324,129 @@ function closeUISubmenu() {
   if (list && btn) {
     list.hidden = true;
     btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+/** @typedef {"stacked" | "switch"} SidebarStyle */
+/** @typedef {"served" | "side"} SidebarShow */
+
+const SIDEBAR_STYLE_KEY = "octo-sidebar-style";
+const SIDEBAR_SHOW_KEY = "octo-sidebar-show";
+
+/** @returns {SidebarStyle} */
+function storedSidebarStyle() {
+  try {
+    return localStorage.getItem(SIDEBAR_STYLE_KEY) === "switch" ? "switch" : "stacked";
+  } catch {
+    return "stacked";
+  }
+}
+
+/** @returns {SidebarShow} */
+function storedSidebarShow() {
+  try {
+    return localStorage.getItem(SIDEBAR_SHOW_KEY) === "side" ? "side" : "served";
+  } catch {
+    return "served";
+  }
+}
+
+/**
+ * Shows the directory column as stacked regions or one list at a time.
+ * @param {SidebarStyle} style
+ */
+function setSidebarStyle(style) {
+  document.documentElement.setAttribute("data-sidebar", style);
+  try {
+    localStorage.setItem(SIDEBAR_STYLE_KEY, style);
+  } catch {
+    // Local storage might be blocked in restricted iframe environments.
+  }
+  for (const name of /** @type {const} */ (["stacked", "switch"])) {
+    const button = document.getElementById(`sidebar-${name}`);
+    if (button instanceof HTMLElement) {
+      button.setAttribute("aria-checked", name === style ? "true" : "false");
+    }
+  }
+}
+
+/**
+ * In the one-list style, shows the Served Directory or the Side Directories.
+ * @param {SidebarShow} show
+ */
+function setSidebarShow(show) {
+  document.documentElement.setAttribute("data-sidebar-show", show);
+  try {
+    localStorage.setItem(SIDEBAR_SHOW_KEY, show);
+  } catch {
+    // Local storage might be blocked in restricted iframe environments.
+  }
+  const served = document.getElementById("sidebar-show-served");
+  const side = document.getElementById("sidebar-show-side");
+  if (served instanceof HTMLElement) {
+    served.setAttribute("aria-selected", show === "served" ? "true" : "false");
+  }
+  if (side instanceof HTMLElement) {
+    side.setAttribute("aria-selected", show === "side" ? "true" : "false");
+  }
+}
+
+/** Opens the Sidebar submenu, when it is closed. */
+function openSidebarSubmenu() {
+  closeUISubmenu();
+  const list = document.getElementById("sidebar-styles-list");
+  const button = document.getElementById("menu-sidebar");
+  if (list && button) {
+    list.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+  }
+}
+
+/** Closes the Sidebar submenu, when it is open. */
+function closeSidebarSubmenu() {
+  const list = document.getElementById("sidebar-styles-list");
+  const button = document.getElementById("menu-sidebar");
+  if (list && button) {
+    list.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  }
+}
+
+/** Restores the sidebar style and binds its Settings choices. */
+function initSidebarStyle() {
+  setSidebarStyle(storedSidebarStyle());
+  setSidebarShow(storedSidebarShow());
+
+  const submenu = document.getElementById("menu-sidebar-submenu");
+  const trigger = document.getElementById("menu-sidebar");
+  if (submenu && trigger) {
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const list = document.getElementById("sidebar-styles-list");
+      if (list && list.hidden) openSidebarSubmenu();
+      else closeSidebarSubmenu();
+    });
+    submenu.addEventListener("mouseenter", () => openSidebarSubmenu());
+    submenu.addEventListener("mouseleave", () => closeSidebarSubmenu());
+  }
+
+  for (const name of /** @type {const} */ (["stacked", "switch"])) {
+    const button = document.getElementById(`sidebar-${name}`);
+    if (button instanceof HTMLElement) {
+      button.addEventListener("click", () => {
+        setSidebarStyle(name);
+        closeSettingsMenu();
+      });
+    }
+  }
+
+  const served = document.getElementById("sidebar-show-served");
+  const side = document.getElementById("sidebar-show-side");
+  if (served instanceof HTMLElement) {
+    served.addEventListener("click", () => setSidebarShow("served"));
+  }
+  if (side instanceof HTMLElement) {
+    side.addEventListener("click", () => setSidebarShow("side"));
   }
 }
 

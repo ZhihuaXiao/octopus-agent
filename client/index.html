@@ -30,6 +30,16 @@
               mode === "dark" || mode === "light" ? mode : defaultMode,
             );
           }
+          const sidebar = localStorage.getItem("octo-sidebar-style");
+          document.documentElement.setAttribute(
+            "data-sidebar",
+            sidebar === "switch" ? "switch" : "stacked",
+          );
+          const sidebarShow = localStorage.getItem("octo-sidebar-show");
+          document.documentElement.setAttribute(
+            "data-sidebar-show",
+            sidebarShow === "side" ? "side" : "served",
+          );
         } catch {}
       })();
     </script>
@@ -189,6 +199,46 @@
                 </button>
               </div>
             </div>
+            <div class="settings-submenu" id="menu-sidebar-submenu">
+              <button
+                id="menu-sidebar"
+                class="settings-submenu-trigger"
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="sidebar-styles-list"
+                title="Choose how the directory column is arranged"
+              >
+                <span>Sidebar</span>
+                <span class="submenu-arrow">▸</span>
+              </button>
+              <div
+                id="sidebar-styles-list"
+                class="settings-list settings-submenu-list"
+                role="menu"
+                hidden
+              >
+                <button
+                  id="sidebar-stacked"
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked="true"
+                  title="The served directory, then each side directory, in one column"
+                >
+                  Stacked regions
+                </button>
+                <button
+                  id="sidebar-switch"
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked="false"
+                  title="Show the served directory or the side directories"
+                >
+                  One list at a time
+                </button>
+              </div>
+            </div>
           </div>
         </div>
         <button id="disconnect-button" type="button" title="Disconnect or log out">
@@ -209,22 +259,57 @@
     </section>
     <div id="workspace" class="layout">
       <aside id="sidebar" class="sidebar">
-        <div class="sidebar-header">
-          <h2 id="tree-root" class="tree-root"></h2>
-          <button
-            id="tree-upload"
-            class="tree-menu-button"
-            type="button"
-            aria-label="Directory actions"
-            aria-haspopup="menu"
-            aria-expanded="false"
-          >
-            ⋯
+        <div class="sidebar-switch" role="tablist" aria-label="Directory kind">
+          <button id="sidebar-show-served" type="button" role="tab" aria-selected="true">
+            Served
+          </button>
+          <button id="sidebar-show-side" type="button" role="tab" aria-selected="false">
+            Side
           </button>
         </div>
-        <p id="tree-status" class="status"></p>
-        <ul id="tree" class="tree"></ul>
-        <div id="side-directories"></div>
+        <section class="sidebar-served">
+          <div class="sidebar-header" data-row="">
+            <div class="sidebar-title">
+              <button
+                id="served-disclosure"
+                class="tree-disclosure"
+                type="button"
+                aria-expanded="false"
+                aria-label="Expand the directory"
+              >
+                <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                  <path
+                    d="M4.2 2.2 L8.2 6 L4.2 9.8"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <h2 id="tree-root" class="tree-root"></h2>
+            </div>
+            <button
+              id="tree-upload"
+              class="tree-menu-button"
+              type="button"
+              aria-label="Directory actions"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              ⋯
+            </button>
+          </div>
+          <p id="tree-status" class="status"></p>
+          <ul id="tree" class="tree" hidden></ul>
+        </section>
+        <div id="side-region">
+          <div class="side-region-actions">
+            <button id="add-side-directory" type="button">Add a Side Directory</button>
+          </div>
+          <div id="side-directories"></div>
+        </div>
         <div id="tree-menu" class="tree-menu" role="menu" hidden></div>
         <input id="tree-file-input" type="file" multiple hidden />
       </aside>

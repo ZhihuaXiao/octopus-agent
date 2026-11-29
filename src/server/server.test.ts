@@ -253,6 +253,11 @@ describe("the client shell", () => {
     expect(html).toContain('id="theme-operator"');
     expect(html).toContain('id="theme-espresso"');
     expect(html).toContain('id="theme-cybernetic"');
+    expect(html).toContain('id="menu-sidebar"');
+    expect(html).toContain('id="sidebar-stacked"');
+    expect(html).toContain('id="sidebar-switch"');
+    expect(html).not.toContain(">SERVED<");
+    expect(html).not.toContain(">SIDE<");
   });
 
   it("serves CSS with definitions for each UI theme", async () => {

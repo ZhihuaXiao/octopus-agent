@@ -52,8 +52,63 @@ body {
 .sidebar-header {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
+}
+
+.sidebar-title {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-disclosure {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tree-disclosure svg {
+  display: block;
+}
+
+.tree-disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.tree-root {
+  cursor: pointer;
+}
+
+.tree-problem-mark {
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: #ef4444;
+}
+
+.side-region-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 0.35rem;
+}
+
+#add-side-directory {
+  font-size: 0.75rem;
+  line-height: 1.2;
+  padding: 0.18rem 0.45rem;
 }
 
 .column-toggle {
@@ -107,7 +162,7 @@ body {
 .side-directory-header {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
 }
 
@@ -7473,6 +7528,109 @@ html[data-theme="cybernetic"] .danger {
   color: #ef4444 !important;
   border-color: var(--border-subtle) !important;
   background: var(--bg-surface) !important;
+}
+
+/* Directory column: stacked regions, or one list at a time. Folder names stay
+   the folder's own name. Served and Side name the switch, not the folder. */
+.sidebar-switch {
+  display: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.2rem;
+  margin: 0 0 0.45rem;
+  padding: 0.18rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+html[data-sidebar="switch"] .sidebar-switch {
+  display: grid;
+}
+
+.sidebar-switch button {
+  border: 0;
+  border-radius: 0.38rem;
+  padding: 0.32rem 0.4rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.sidebar-switch button[aria-selected="true"] {
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 1px 2px color-mix(in srgb, black 16%, transparent);
+}
+
+html[data-sidebar="switch"][data-sidebar-show="side"] .sidebar-header,
+html[data-sidebar="switch"][data-sidebar-show="side"] #tree {
+  display: none;
+}
+
+html[data-sidebar="switch"][data-sidebar-show="served"] #side-region {
+  display: none;
+}
+
+html[data-sidebar="switch"][data-sidebar-show="side"] #side-region {
+  margin-top: 0.15rem;
+  padding: 0.2rem 0.15rem 0.35rem;
+  border-radius: 0.45rem;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+html[data-sidebar="stacked"] #side-region {
+  margin-top: 0.85rem;
+  padding: 0.35rem 0.3rem 0.45rem;
+  border-radius: 0.45rem;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+html[data-theme] .tree-disclosure,
+html[data-theme="warm-paper"] .sidebar .tree-disclosure,
+html[data-theme="operator"] .sidebar .tree-disclosure,
+html[data-theme="cybernetic"] .sidebar .tree-disclosure {
+  min-height: 0;
+  padding: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html[data-sidebar="stacked"] .side-directory {
+  margin-top: 0.35rem;
+}
+
+html[data-sidebar="stacked"] .side-directory:first-child {
+  margin-top: 0;
+}
+
+html[data-sidebar="stacked"] .sidebar-header,
+html[data-sidebar="stacked"] .side-directory-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-surface, Canvas);
+}
+
+html[data-theme] .sidebar-switch button {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-family: var(--font-body, inherit);
+}
+
+html[data-theme] .sidebar-switch button[aria-selected="true"],
+html[data-theme="warm-paper"] .sidebar-switch button[aria-selected="true"],
+html[data-theme="operator"] .sidebar-switch button[aria-selected="true"],
+html[data-theme="cybernetic"] .sidebar-switch button[aria-selected="true"] {
+  background: var(--bg-surface-elevated, Canvas) !important;
+  color: var(--text-main, CanvasText) !important;
+  border-color: transparent !important;
+  box-shadow: 0 1px 2px color-mix(in srgb, black 16%, transparent) !important;
 }
 
 /* A text file that is not on disk: a red line through its title. */
